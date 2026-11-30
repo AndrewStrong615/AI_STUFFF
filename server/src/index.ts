@@ -3,6 +3,7 @@ import { openDb } from './db/db.js';
 import { buildApp } from './app.js';
 import { TmuxSessionAdapter, listTmuxSessions } from './adapters/tmux.js';
 import { CliCloudAdapter } from './adapters/cloudCli.js';
+import { FakeBrain } from './adapters/fakes/fakeBrain.js';
 
 async function main(): Promise<void> {
   let env;
@@ -21,9 +22,15 @@ async function main(): Promise<void> {
   });
   const app = await buildApp({
     env, db, sessions, cloud: new CliCloudAdapter(),
+    // Phase 1: brain path is wired to the fake; Phase 2 swaps in the hub-backed brain.
+    brain: new FakeBrain(),
+    matchIntent: () => null, // replaced by router/intents.ts when it lands
+    resolveProject: () => ({ status: 'not_found' }),
     countTmux: async () => (await listTmuxSessions()).length,
     logger: { level: env.LOG_LEVEL },
   });
+  const brain = app.deps.brain;
+  if (brain instanceof FakeBrain) brain.reply = (id, text) => app.core.brainReply(id, text);
   await app.fastify.listen({ port: env.PORT, host: env.HOST });
 }
 

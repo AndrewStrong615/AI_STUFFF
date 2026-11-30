@@ -1,0 +1,177 @@
+import { randomUUID } from 'node:crypto';
+import type { DB } from './db/db.js';
+import { getSetting, setSetting } from './db/db.js';
+import { Bus } from './bus.js';
+import { Store } from './store.js';
+import { ProjectService } from './projects/service.js';
+import type { BrainPort } from './brain.js';
+import { Router, type RouterServices, type SendOptions, type SendResult, type UsageStatus } from './router/router.js';
+import type { IntentMatch, ProjectRef, ResolveResult } from './router/types.js';
+import type { ApprovalView, SessionView } from './protocol.js';
+
+/** Project sessions (Phase 3 supervisor implements this). */
+export interface Workers {
+  send(slug: string, task: string, opts: SendOptions): Promise<SendResult>;
+  redirect(slug: string, task: string, opts: SendOptions): Promise<SendResult>;
+  stop(slug: string): Promise<boolean>;
+  /** Forward an approval verdict to the session that asked. */
+  verdict(sessionId: string, requestId: string, behavior: 'allow' | 'deny'): void;
+}
+
+/** Usage Guard (Phase 6 implements this). */
+export interface GuardPort {
+  mode(): string;
+  usage(): UsageStatus;
+  /** Router-only pauses the brain. Returns a refusal sentence, or null when the brain may run. */
+  brainRefusal(): string | null;
+}
+
+export interface CloudPort {
+  start(slug: string, task: string): Promise<{ ok: boolean; session_id?: string; url?: string; error?: string }>;
+}
+
+export interface CoreDeps {
+  db: DB;
+  bus?: Bus;
+  brain: BrainPort;
+  matchIntent: (text: string) => IntentMatch | null;
+  resolveProject: (query: string, projects: ProjectRef[]) => ResolveResult;
+  workers?: Workers;
+  guard?: GuardPort;
+  cloud?: CloudPort;
+  now?: () => number;
+}
+
+/** Placeholder until Phase 3: records tasks as queued and never runs anything. */
+export class QueueOnlyWorkers implements Workers {
+  constructor(private readonly store: Store) {}
+  async send(slug: string, task: string): Promise<SendResult> {
+    this.store.upsertSession({ id: `jw-${slug}`, kind: 'worker', project_slug: slug, label: slug });
+    this.store.addTask({ id: randomUUID(), session_id: `jw-${slug}`, text: task, status: 'queued' });
+    return { status: 'queued' };
+  }
+  async redirect(slug: string, task: string): Promise<SendResult> {
+    return this.send(slug, task);
+  }
+  async stop(): Promise<boolean> {
+    return false;
+  }
+  verdict(): void {}
+}
+
+export class StaticGuard implements GuardPort {
+  mode(): string { return 'normal'; }
+  usage(): UsageStatus {
+    return { five_hour_pct: null, seven_day_pct: null, resets: { five_hour: null, seven_day: null }, mode: 'normal' };
+  }
+  brainRefusal(): string | null { return null; }
+}
+
+interface PendingBrain { channel: string; started: number }
+
+/** Shared server logic: router + brain path + the operations the brain tools also call. */
+export class Core implements RouterServices {
+  readonly bus: Bus;
+  readonly store: Store;
+  readonly projectsSvc: ProjectService;
+  readonly router: Router;
+  workers: Workers;
+  guard: GuardPort;
+  cloud?: CloudPort;
+  private readonly brain: BrainPort;
+  private readonly pending = new Map<string, PendingBrain>();
+  private readonly nowFn: () => number;
+  /** Counts brain requests; tests assert router intents leave it at 0 (R21). */
+  brainCalls = 0;
+  routerHandled = 0;
+
+  constructor(d: CoreDeps) {
+    this.bus = d.bus ?? new Bus();
+    this.store = new Store(d.db);
+    this.projectsSvc = new ProjectService(d.db);
+    this.brain = d.brain;
+    this.workers = d.workers ?? new QueueOnlyWorkers(this.store);
+    this.guard = d.guard ?? new StaticGuard();
+    this.cloud = d.cloud;
+    this.nowFn = d.now ?? Date.now;
+    this.router = new Router({ matchIntent: d.matchIntent, resolveProject: d.resolveProject, services: this });
+  }
+
+  /** Entry point for typed and spoken text (Section 6 "Text chat"). */
+  async handleUserText(text: string, channel: 'voice' | 'text'): Promise<void> {
+    const outcome = await this.router.route(text);
+    if (outcome.handled) {
+      this.routerHandled++;
+      this.store.addMessage({ role: 'user', channel, handled_by: 'router', content: text });
+      this.say(outcome.text, channel, 'router');
+      return;
+    }
+    this.store.addMessage({ role: 'user', channel, handled_by: 'brain', content: text });
+    const refusal = this.guard.brainRefusal();
+    if (refusal) {
+      this.say(refusal, channel, 'router');
+      return;
+    }
+    const context = this.recentExchanges(text);
+    const msg_id = randomUUID().replace(/-/g, '');
+    this.pending.set(msg_id, { channel, started: this.nowFn() });
+    this.brainCalls++;
+    this.bus.emit('assistant_text', { text: '', speak: false, handled_by: 'brain', pending: true });
+    await this.brain.ask({ msg_id, text, context });
+  }
+
+  /** The brain's reply tool lands here. */
+  brainReply(msgId: string, text: string): boolean {
+    const p = this.pending.get(msgId);
+    // Replies with an unknown msg_id are still shown (e.g. after a restart) but spoken only if from voice.
+    this.pending.delete(msgId);
+    this.say(text, (p?.channel as 'voice' | 'text') ?? 'text', 'brain');
+    return true;
+  }
+
+  say(text: string, channel: string, handledBy: 'router' | 'brain'): void {
+    this.store.addMessage({ role: 'assistant', channel, handled_by: handledBy, content: text });
+    this.bus.emit('assistant_text', { text, speak: channel === 'voice', handled_by: handledBy });
+  }
+
+  private recentExchanges(current: string): { role: 'user' | 'assistant'; content: string }[] {
+    const rows = this.store.recentMessages(13).filter((m) => m.content !== '');
+    // drop the just-stored current message
+    if (rows.at(-1)?.role === 'user' && rows.at(-1)?.content === current) rows.pop();
+    return rows.slice(-12).map((m) => ({ role: m.role, content: m.content }));
+  }
+
+  // ---- RouterServices ----
+  now(): number { return this.nowFn(); }
+  projects(): ProjectRef[] {
+    return this.projectsSvc.list().map(({ slug, name, aliases }) => ({ slug, name, aliases }));
+  }
+  sessions(): SessionView[] { return this.store.sessionViews(); }
+  lastReport(slug: string): { text: string; created_at: string } | null {
+    const r = this.store.lastReport(`jw-${slug}`);
+    return r ? { text: r.text, created_at: r.created_at } : null;
+  }
+  lastResult(slug: string) {
+    const t = this.store.lastFinishedTask(`jw-${slug}`);
+    return t ? { summary: t.summary, branch: t.branch, pr_url: t.pr_url, status: t.status } : null;
+  }
+  pendingApprovals(): ApprovalView[] { return this.store.pendingApprovals(); }
+  async answerApproval(requestId: string, decision: 'allow' | 'deny'): Promise<boolean> {
+    const sessionId = this.store.answerApproval(requestId, decision);
+    if (!sessionId) return false;
+    this.workers.verdict(sessionId, requestId, decision);
+    this.bus.emit('state');
+    return true;
+  }
+  send(slug: string, task: string, opts: SendOptions): Promise<SendResult> { return this.workers.send(slug, task, opts); }
+  redirect(slug: string, task: string, opts: SendOptions): Promise<SendResult> { return this.workers.redirect(slug, task, opts); }
+  stop(slug: string): Promise<boolean> { return this.workers.stop(slug); }
+  async startCloud(slug: string, task: string) {
+    if (!this.cloud) return { ok: false, error: 'cloud sessions are not set up yet' };
+    return this.cloud.start(slug, task);
+  }
+  usage(): UsageStatus { return this.guard.usage(); }
+  setMutedUntil(untilMs: number | null): void { setSetting(this.store.db, 'muted_until', untilMs === null ? '0' : String(untilMs)); }
+  mutedUntil(): number { return Number(getSetting(this.store.db, 'muted_until') ?? '0'); }
+  lastSpoken(): string | null { return this.store.lastAssistantMessage()?.content ?? null; }
+}
