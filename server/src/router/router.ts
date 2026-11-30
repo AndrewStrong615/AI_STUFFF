@@ -93,6 +93,7 @@ export class Router {
       const r = this.d.resolveProject(m.project, s.projects());
       if (r.status === 'not_found') return { handled: false };
       if (r.status === 'ambiguous') {
+        if (r.candidates.length === 1) return { handled: true, intent: m.intent, text: `Did you mean ${r.candidates[0]!.name}?` };
         return { handled: true, intent: m.intent, text: `Which one: ${joinList(r.candidates.map((c) => c.name), 'or')}?` };
       }
       project = r.project;
