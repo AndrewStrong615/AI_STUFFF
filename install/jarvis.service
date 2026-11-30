@@ -1,0 +1,22 @@
+# /etc/systemd/system/jarvis.service
+[Unit]
+Description=JARVIS
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=jarvis
+EnvironmentFile=/etc/jarvis.env
+Environment=PATH=/home/jarvis/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/home/jarvis
+WorkingDirectory=/opt/jarvis
+ExecStartPre=/opt/jarvis/bin/check-zero-cost.sh
+ExecStart=/usr/bin/node server/dist/index.js
+Restart=always
+RestartSec=5
+# Only the Node process is restarted; the jarvis user's tmux sessions (brain and jw-*) keep
+# running, and the supervisor adopts them on boot (Section 11).
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
