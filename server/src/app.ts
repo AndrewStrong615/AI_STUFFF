@@ -16,11 +16,14 @@ import { HubBrain } from './hubBrain.js';
 import { registerTools } from './brainTools.js';
 import { Supervisor } from './sessions/supervisor.js';
 import { WorkerSupervisor, type GitRunner, type PrOpener } from './sessions/workers.js';
-import { StaticGuard } from './core.js';
 import { Ntfy } from './notify/ntfy.js';
 import { Devices } from './devices.js';
 import { CloudSessions, type ActivitySource } from './sessions/cloud.js';
 import type { UsageSample } from './core.js';
+import { Guard } from './guard/guard.js';
+import { loadGuardSettings } from './guard/modes.js';
+import { dailyReport, overnightSummary } from './guard/report.js';
+import { DailyScheduler, backupDb } from './schedule.js';
 import type { IntentMatch, ProjectRef, ResolveResult } from './router/types.js';
 
 export interface AppDeps {
@@ -54,6 +57,7 @@ export interface App {
   supervisor: Supervisor;
   workers: WorkerSupervisor;
   ntfy: Ntfy;
+  scheduler: DailyScheduler;
   cloud: CloudSessions;
   devices: Devices;
   deps: AppDeps;
@@ -74,7 +78,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   const hub = new Hub({ token: deps.env.JARVIS_HUB_TOKEN, log: fastify.log, deviceToken: (t) => devices.check(t) });
   const core = new Core({
     db: deps.db, bus, brain: deps.brain ?? new HubBrain(hub), matchIntent: deps.matchIntent, resolveProject: deps.resolveProject,
-    workers: deps.workers, guard: deps.guard ?? new StaticGuard(deps.env.JARVIS_PLAN), now: deps.now,
+    workers: deps.workers,
+    guard: deps.guard ?? new Guard({ db: deps.db, settings: () => loadGuardSettings(deps.db, deps.env.JARVIS_PLAN), now: deps.now }),
+    now: deps.now,
   });
   const auth = new Auth({
     passphraseHash: deps.env.JARVIS_PASSPHRASE_HASH, sessionSecret: deps.env.SESSION_SECRET,
@@ -131,14 +137,28 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   const guard = core.guard;
   workers.overnightOk = () => guard.inOvernightWindow?.() ?? false;
   guard.onModeChange = (from, to, why) => {
-    const text = (guard.constructor as { announce?: (to: string, why: unknown) => string }).announce?.(to, why) ?? `Switching to ${to}.`;
+    const text = guard instanceof Guard ? Guard.announce(to, why, from, loadGuardSettings(deps.db, deps.env.JARVIS_PLAN)) : `Switching to ${to}.`;
     workers.emitUpdate(null, null, 'guard', text, { say: text });
     if (to === 'router_only') workers.wrapUpAll('usage reached the reserve line');
     bus.emit('usage', { five_hour_pct: why.five_hour_pct, seven_day_pct: why.seven_day_pct, mode: to });
-    void from;
   };
 
-  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, ntfy, cloud, devices, deps, hubClients: () => hub.count(), upgrades: new Map() };
+  // Daily jobs (Central time by default, from guard.overnightWindow.tz): 21:00 report, 07:00 overnight
+  // summary, 03:30 database backup.
+  const scheduler = new DailyScheduler({
+    db: deps.db, now: deps.now, log: fastify.log, tz: () => loadGuardSettings(deps.db, deps.env.JARVIS_PLAN).overnightWindow.tz,
+    jobs: [
+      { name: 'daily_report', at: '21:00', run: async () => { await ntfy.push({ title: 'JARVIS · daily report', body: dailyReport({ db: deps.db, now: core.now() }) }); } },
+      { name: 'overnight_summary', at: '07:00', run: async () => {
+        const since = new Date(core.now() - 12 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+        const body = overnightSummary({ db: deps.db, since });
+        if (body) await ntfy.push({ title: 'JARVIS · overnight', body });
+      } },
+      { name: 'backup', at: '03:30', run: async () => { if (deps.env.BACKUP_DIR) await backupDb(deps.db, deps.env.BACKUP_DIR, core.now()); } },
+    ],
+  });
+
+  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, ntfy, scheduler, cloud, devices, deps, hubClients: () => hub.count(), upgrades: new Map() };
   registerTools(hub, core);
   app.upgrades.set('/hub', (req, socket, head) => hub.handleUpgrade(req, socket, head));
   hub.on('connected', (c) => {
@@ -290,7 +310,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   });
 
   serveWeb(fastify, deps.env.WEB_DIST);
-  fastify.addHook('onClose', async () => { browsers.close(); hub.close(); supervisor.stop(); workers.stopTicking(); cloud.stopPolling(); });
+  fastify.addHook('onClose', async () => { browsers.close(); hub.close(); supervisor.stop(); workers.stopTicking(); cloud.stopPolling(); scheduler.stop(); if (guard instanceof Guard) guard.stop(); });
   return app;
 }
 

@@ -3,7 +3,7 @@ import WebSocket from 'ws';
 import { loadEnv, type Env } from '../server/src/env.js';
 import { openDb } from '../server/src/db/db.js';
 import { buildApp, type AppDeps, type App } from '../server/src/app.js';
-import { QueueOnlyWorkers } from '../server/src/core.js';
+import { QueueOnlyWorkers, StaticGuard } from '../server/src/core.js';
 import { FakeSessionAdapter } from '../server/src/adapters/fakes/sessionAdapter.js';
 import { FakeCloudAdapter } from '../server/src/adapters/fakes/cloudAdapter.js';
 import { FakeBrain } from '../server/src/adapters/fakes/fakeBrain.js';
@@ -43,18 +43,22 @@ export function stubResolve(q: string, projects: ProjectRef[]): ResolveResult {
   return { status: 'not_found' };
 }
 
-export async function makeTestApp(over: Partial<AppDeps> & { hubBrain?: boolean; box?: boolean } = {}, envOver: Record<string, string> = {}) {
+export async function makeTestApp(over: Partial<AppDeps> & { hubBrain?: boolean; box?: boolean; realGuard?: boolean } = {}, envOver: Record<string, string> = {}) {
   const sessions = new FakeSessionAdapter();
   const cloud = new FakeCloudAdapter();
   const brain = over.hubBrain ? undefined : new FakeBrain();
   const box = over.box;
+  const realGuard = over.realGuard;
   delete over.hubBrain;
   delete over.box;
+  delete over.realGuard;
   const env = testEnv(envOver);
   const deps: AppDeps = {
     env, db: openDb(':memory:'), sessions, cloud, brain,
     matchIntent: stubMatch, resolveProject: stubResolve,
     countTmux: async () => sessions.list().length,
+    // Most tests run with a fixed Normal-mode guard; Phase 6 tests opt into the real one.
+    ...(realGuard ? {} : { guard: new StaticGuard(env.JARVIS_PLAN) }),
     ...over,
   };
   const app = await buildApp(deps);

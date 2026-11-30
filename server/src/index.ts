@@ -35,6 +35,8 @@ async function main(): Promise<void> {
   await app.workers.adopt();
   app.workers.startTicking();
   app.cloud.startPolling();
+  app.scheduler.start();
+  (app.core.guard as { start?: () => void }).start?.();
   app.supervisor.scheduleNightlyBrainRestart();
   void app.supervisor.ensureBrain();
 }

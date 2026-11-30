@@ -12,6 +12,7 @@ import { slugify } from '../projects/service.js';
 import { classifyScreen } from './screens.js';
 import type { Supervisor } from './supervisor.js';
 import { PRIORITY, SPOKEN, isKind, spokenText } from '../notify/templates.js';
+import { addBusyMinutes } from '../guard/report.js';
 
 /** Section 7.2: written to every project as .claude/settings.local.json. */
 export const WORKER_SETTINGS = {
@@ -191,7 +192,7 @@ export class WorkerSupervisor implements Workers {
   private async interrupt(sid: string, status: 'stopped' | 'failed'): Promise<void> {
     await this.o.sessions.keys(sid, ['Escape']);
     const t = this.current(sid);
-    if (t) this.core.store.updateTask(t.id, { status, finished_at: isoNow(this.now()) });
+    if (t) { this.core.store.updateTask(t.id, { status, finished_at: isoNow(this.now()) }); this.recordBusy(t); }
     this.core.store.expireApprovals(sid);
     this.core.store.setSessionStatus(sid, 'idle');
     this.live.delete(sid);
@@ -343,6 +344,7 @@ export class WorkerSupervisor implements Workers {
           }
         } else if (prUrl) prOpened = true;
         this.core.store.updateTask(t.id, { status: 'done', summary: r.text, branch: r.branch ?? null, pr_url: prUrl, finished_at: isoNow(this.now()) });
+        this.recordBusy(t);
       }
     }
     const waiting = this.core.pendingApprovals().some((a) => a.session_id === sid);
@@ -366,6 +368,13 @@ export class WorkerSupervisor implements Workers {
     if (p.sessionId !== 'brain') this.core.store.setSessionStatus(p.sessionId, 'waiting_approval');
     const t = this.current(p.sessionId);
     this.emitUpdate(p.sessionId, t?.id ?? null, 'approval', p.description);
+  }
+
+  /** session_minutes stands in for per-project usage (Section 9). */
+  private recordBusy(t: TaskRow): void {
+    if (!t.started_at) return;
+    const mins = (this.now() - Date.parse(`${t.started_at.replace(' ', 'T')}Z`)) / 60_000;
+    if (mins > 0) addBusyMinutes(this.core.store.db, t.session_id, mins, this.now());
   }
 
   private expireKeepGoing(sid: string): void {
@@ -453,7 +462,7 @@ export class WorkerSupervisor implements Workers {
       if (s && s.status !== 'stopped') this.core.store.setSessionStatus(sid, 'stopped');
       return;
     }
-    if (t) this.core.store.updateTask(t.id, { status: 'failed', finished_at: isoNow(this.now()) });
+    if (t) { this.core.store.updateTask(t.id, { status: 'failed', finished_at: isoNow(this.now()) }); this.recordBusy(t); }
     this.core.store.expireApprovals(sid);
     this.core.store.setSessionStatus(sid, 'failed');
     this.live.delete(sid);
