@@ -18,6 +18,9 @@ import { Supervisor } from './sessions/supervisor.js';
 import { WorkerSupervisor, type GitRunner, type PrOpener } from './sessions/workers.js';
 import { StaticGuard } from './core.js';
 import { Ntfy } from './notify/ntfy.js';
+import { Devices } from './devices.js';
+import { CloudSessions, type ActivitySource } from './sessions/cloud.js';
+import type { UsageSample } from './core.js';
 import type { IntentMatch, ProjectRef, ResolveResult } from './router/types.js';
 
 export interface AppDeps {
@@ -35,6 +38,7 @@ export interface AppDeps {
   git?: GitRunner;
   prs?: PrOpener;
   ntfy?: Ntfy;
+  github?: ActivitySource;
   bus?: Bus;
   logger?: boolean | object;
   now?: () => number;
@@ -50,6 +54,8 @@ export interface App {
   supervisor: Supervisor;
   workers: WorkerSupervisor;
   ntfy: Ntfy;
+  cloud: CloudSessions;
+  devices: Devices;
   deps: AppDeps;
   hubClients: () => number;
   /** Extra upgrade handlers by path (the hub registers /hub in Phase 2). */
@@ -64,7 +70,8 @@ const SETTINGS_KEYS = [
 export async function buildApp(deps: AppDeps): Promise<App> {
   const fastify = Fastify({ logger: deps.logger ?? false, trustProxy: '127.0.0.1' });
   const bus = deps.bus ?? new Bus();
-  const hub = new Hub({ token: deps.env.JARVIS_HUB_TOKEN, log: fastify.log });
+  const devices = new Devices(deps.db);
+  const hub = new Hub({ token: deps.env.JARVIS_HUB_TOKEN, log: fastify.log, deviceToken: (t) => devices.check(t) });
   const core = new Core({
     db: deps.db, bus, brain: deps.brain ?? new HubBrain(hub), matchIntent: deps.matchIntent, resolveProject: deps.resolveProject,
     workers: deps.workers, guard: deps.guard ?? new StaticGuard(deps.env.JARVIS_PLAN), now: deps.now,
@@ -112,7 +119,26 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     });
   });
   hub.on('permission_request', (p) => workers.onPermission(p));
-  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, ntfy, deps, hubClients: () => hub.count(), upgrades: new Map() };
+  const cloud = new CloudSessions({
+    core, adapter: deps.cloud, projectsDir: deps.env.PROJECTS_DIR, github: deps.github, now: deps.now, log: fastify.log,
+    emit: (sid, kind, text, say) => workers.emitUpdate(sid, null, kind, text, { say }),
+  });
+  core.cloud = cloud;
+  core.cloudMessenger = (session, text) => cloud.message(session, text);
+  core.cloudStopper = (slug) => cloud.stopFor(slug);
+
+  // Usage Guard wiring (Section 10): announcements, reserve wrap-up, overnight window.
+  const guard = core.guard;
+  workers.overnightOk = () => guard.inOvernightWindow?.() ?? false;
+  guard.onModeChange = (from, to, why) => {
+    const text = (guard.constructor as { announce?: (to: string, why: unknown) => string }).announce?.(to, why) ?? `Switching to ${to}.`;
+    workers.emitUpdate(null, null, 'guard', text, { say: text });
+    if (to === 'router_only') workers.wrapUpAll('usage reached the reserve line');
+    bus.emit('usage', { five_hour_pct: why.five_hour_pct, seven_day_pct: why.seven_day_pct, mode: to });
+    void from;
+  };
+
+  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, ntfy, cloud, devices, deps, hubClients: () => hub.count(), upgrades: new Map() };
   registerTools(hub, core);
   app.upgrades.set('/hub', (req, socket, head) => hub.handleUpgrade(req, socket, head));
   hub.on('connected', (c) => {
@@ -177,6 +203,66 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     }
   });
 
+  fastify.post('/api/cloud-sessions', async (req, reply) => {
+    const b = z.object({ url: z.string().min(1), project: z.string().optional(), label: z.string().optional() }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'invalid' });
+    const slug = b.data.project ? (core.resolve(b.data.project).status === 'found' ? (core.resolve(b.data.project) as { project: { slug: string } }).project.slug : undefined) : undefined;
+    const r = cloud.addExisting(b.data.url, slug, b.data.label);
+    return r.ok ? r : reply.code(400).send(r);
+  });
+
+  fastify.post('/api/devices', async (req, reply) => {
+    const b = z.object({ name: z.string().min(1).max(40) }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'invalid' });
+    const d = devices.create(b.data.name);
+    const hubUrl = `${deps.env.JARVIS_PUBLIC_URL.replace(/^http/, 'ws')}/hub`;
+    return {
+      ok: true, name: d.name, token: d.token, hub_url: hubUrl,
+      command: `claude mcp add --scope user jarvis -e JARVIS_ROLE=attached -e JARVIS_DEVICE=${d.name} -e JARVIS_HUB_URL=${hubUrl} -e JARVIS_HUB_TOKEN=${d.token} -- node /path/to/channel/dist/index.js`,
+    };
+  });
+  fastify.get('/api/devices', async () => ({ devices: devices.list() }));
+  fastify.delete('/api/devices/:name', async (req) => {
+    const name = (req.params as { name: string }).name;
+    const ok = devices.revoke(name);
+    for (const c of hub.list()) if (c.role === 'attached' && c.device === name) c.ws.close(4003, 'revoked');
+    return { ok };
+  });
+
+  // Localhost only: usage samples from bin/statusline.js (Section 10.1). Tailscale Serve also connects
+  // from localhost, so anything carrying proxy headers is refused.
+  fastify.post('/internal/statusline', async (req, reply) => {
+    const ip = req.socket.remoteAddress ?? '';
+    const proxied = Object.keys(req.headers).some((h) => h === 'x-forwarded-for' || h === 'forwarded' || h.startsWith('tailscale-'));
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip) || proxied) return reply.code(403).send({ error: 'forbidden' });
+    const num = z.number().finite().nullable().optional().transform((v) => v ?? null);
+    const b = z.object({
+      session: z.string().nullable().optional(), five_hour_pct: num, five_hour_resets_at: num, seven_day_pct: num,
+      seven_day_resets_at: num, context_pct: num, spend_limit: z.unknown().optional(),
+    }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'invalid' });
+    const d = b.data;
+    const sid = d.session ? (d.session === 'brain' ? 'brain' : d.session.startsWith('att-') ? d.session : `jw-${d.session}`) : null;
+    const sample: UsageSample = {
+      session_id: sid, five_hour_pct: d.five_hour_pct, five_hour_resets_at: d.five_hour_resets_at,
+      seven_day_pct: d.seven_day_pct, seven_day_resets_at: d.seven_day_resets_at, context_pct: d.context_pct,
+    };
+    if (guard.ingest) guard.ingest(sample);
+    else core.store.db.prepare('INSERT INTO usage_samples (session_id, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, context_pct, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(sid, d.five_hour_pct, d.five_hour_resets_at, d.seven_day_pct, d.seven_day_resets_at, d.context_pct, core.store.nowIso());
+    if (sid && d.context_pct !== null) {
+      core.store.setContextPct(sid, d.context_pct);
+      if (sid === 'brain') void supervisor.onBrainContext(d.context_pct);
+    }
+    if (spendsExtra(d.spend_limit) && getSetting(deps.db, 'alert.spend_limit_day') !== core.store.nowIso().slice(0, 10)) {
+      setSetting(deps.db, 'alert.spend_limit_day', core.store.nowIso().slice(0, 10));
+      alert(sid ?? 'brain', 'Claude reports extra-usage spending. Turn extra usage off in Claude, Settings, Usage.');
+    }
+    const u = core.usage();
+    bus.emit('usage', { five_hour_pct: u.five_hour_pct, seven_day_pct: u.seven_day_pct, mode: u.mode });
+    return { ok: true };
+  });
+
   fastify.put('/api/settings', async (req, reply) => {
     const b = z.record(z.string(), z.unknown()).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'invalid' });
@@ -204,8 +290,18 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   });
 
   serveWeb(fastify, deps.env.WEB_DIST);
-  fastify.addHook('onClose', async () => { browsers.close(); hub.close(); supervisor.stop(); workers.stopTicking(); });
+  fastify.addHook('onClose', async () => { browsers.close(); hub.close(); supervisor.stop(); workers.stopTicking(); cloud.stopPolling(); });
   return app;
+}
+
+/** spend_limit is VERIFIED by the statusline thread; any positive spend counts as extra usage. */
+function spendsExtra(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  for (const k of ['used', 'spent', 'used_usd', 'amount_used', 'current_spend', 'used_percentage']) {
+    if (typeof o[k] === 'number' && (o[k] as number) > 0) return true;
+  }
+  return false;
 }
 
 function parseSetting(v: string | undefined): unknown {

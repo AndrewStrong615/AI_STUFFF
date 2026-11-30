@@ -34,6 +34,20 @@ export interface GuardPort {
   brainRefusal(): string | null;
 }
 
+export interface UsageSample {
+  session_id: string | null; five_hour_pct: number | null; five_hour_resets_at: number | null;
+  seven_day_pct: number | null; seven_day_resets_at: number | null; context_pct: number | null;
+}
+
+/** Optional extras the Phase 6 Guard provides on top of GuardPort. */
+export interface GuardRuntime extends GuardPort {
+  ingest?(s: UsageSample): void;
+  recompute?(): void;
+  atReserve?(): boolean;
+  inOvernightWindow?(): boolean;
+  onModeChange?: (from: string, to: string, why: { five_hour_pct: number | null; seven_day_pct: number | null }) => void;
+}
+
 export interface CloudPort {
   start(slug: string, task: string): Promise<{ ok: boolean; session_id?: string; url?: string; error?: string }>;
 }
@@ -90,7 +104,7 @@ export class Core implements RouterServices {
   readonly projectsSvc: ProjectService;
   readonly router: Router;
   workers: Workers;
-  guard: GuardPort;
+  guard: GuardRuntime;
   cloud?: CloudPort;
   private readonly brain: BrainPort;
   private readonly pending = new Map<string, PendingBrain>();
@@ -201,12 +215,18 @@ export class Core implements RouterServices {
 
   // ---- RouterServices ----
   now(): number { return this.nowFn(); }
+  /** Projects, plus connected attached sessions (R23) addressable by their folder name. */
   projects(): ProjectRef[] {
-    return this.projectsSvc.list().map(({ slug, name, aliases }) => ({ slug, name, aliases }));
+    const ps: ProjectRef[] = this.projectsSvc.list().map(({ slug, name, aliases }) => ({ slug, name, aliases }));
+    for (const s of this.store.listSessions().filter((x) => x.kind === 'attached' && x.status !== 'stopped')) {
+      const folder = (s.label.split(' · ').pop() ?? s.label).split('/').filter(Boolean).pop() ?? s.label;
+      ps.push({ slug: s.id, name: folder, aliases: [s.label] });
+    }
+    return ps;
   }
   sessions(): SessionView[] { return this.store.sessionViews(); }
   lastReport(slug: string): { text: string; created_at: string } | null {
-    const r = this.store.lastReport(`jw-${slug}`);
+    const r = this.store.lastReport(slug.startsWith('att-') ? slug : `jw-${slug}`);
     return r ? { text: r.text, created_at: r.created_at } : null;
   }
   lastResult(slug: string) {
@@ -223,7 +243,12 @@ export class Core implements RouterServices {
   }
   send(slug: string, task: string, opts: SendOptions): Promise<SendResult> { return this.workers.send(slug, task, opts); }
   redirect(slug: string, task: string, opts: SendOptions): Promise<SendResult> { return this.workers.redirect(slug, task, opts); }
-  stop(slug: string): Promise<boolean> { return this.workers.stop(slug); }
+  async stop(slug: string): Promise<boolean> {
+    if (await this.workers.stop(slug)) return true;
+    return this.cloudStopper ? this.cloudStopper(slug) : false;
+  }
+  /** Phase 6: cloud sessions have no Escape; stop sends a follow-up. */
+  cloudStopper?: (slug: string) => Promise<boolean>;
   async startCloud(slug: string, task: string) {
     if (!this.cloud) return { ok: false, error: 'cloud sessions are not set up yet' };
     return this.cloud.start(slug, task);

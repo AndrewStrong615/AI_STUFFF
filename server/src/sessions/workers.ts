@@ -75,11 +75,12 @@ export class WorkerSupervisor implements Workers {
     o.core.projectAdder = (p) => this.addProject(p);
     o.hub.on('disconnected', (c) => {
       if (c.role === 'worker') void this.checkDead(c.sessionId);
+      if (c.role === 'attached' && this.busy(c.sessionId)) void this.markDead(c.sessionId);
     });
   }
 
   private get core(): Core { return this.o.core; }
-  private sid(slug: string): string { return `jw-${slug}`; }
+  private sid(slug: string): string { return slug.startsWith('att-') ? slug : `jw-${slug}`; }
   private dir(slug: string): string { return join(this.o.projectsDir, slug); }
   private liveOf(sid: string): Live {
     let l = this.live.get(sid);
@@ -110,6 +111,7 @@ export class WorkerSupervisor implements Workers {
   // ---------- tasks (R7, R11) ----------
 
   async send(slug: string, task: string, opts: SendOptions): Promise<SendResult> {
+    if (slug.startsWith('att-')) return this.sendAttached(slug, task, opts);
     const project = this.core.projectsSvc.get(slug);
     if (!project) return { status: 'not_found' };
     const sid = this.sid(slug);
@@ -134,9 +136,25 @@ export class WorkerSupervisor implements Workers {
     return ok ? { status: 'sent' } : { status: 'queued', reason: 'the session did not start' };
   }
 
+  /** Attached sessions (R23): JARVIS can send and hear, but can't start or stop the laptop's process. */
+  private async sendAttached(sid: string, task: string, opts: SendOptions): Promise<SendResult> {
+    if (!this.o.hub.isConnected(sid)) return { status: 'not_found' };
+    const check = this.core.guard.checkNewTask({ override: opts.override });
+    if (!check.allow) return { status: 'guard_blocked', reason: check.reason };
+    const t = this.core.store.addTask({ id: randomUUID(), session_id: sid, text: task, status: 'queued' });
+    if (this.busy(sid)) return { status: 'queued' };
+    this.core.store.updateTask(t.id, { status: 'sent', started_at: isoNow(this.now()) });
+    this.core.store.setSessionStatus(sid, 'busy');
+    const l = this.liveOf(sid);
+    l.retries = 0; l.awaitingSince = this.now(); l.lastActive = this.now();
+    this.o.hub.sendMessage(sid, { id: t.id, kind: 'task', text: task });
+    this.core.bus.emit('state');
+    return { status: 'sent' };
+  }
+
   async redirect(slug: string, task: string, opts: SendOptions): Promise<SendResult> {
     const sid = this.sid(slug);
-    if (this.busy(sid)) {
+    if (this.busy(sid) && !sid.startsWith('att-')) {
       await this.interrupt(sid, 'stopped');
       await this.waitIdle(sid, 5000);
     }
@@ -145,6 +163,7 @@ export class WorkerSupervisor implements Workers {
 
   async stop(slug: string): Promise<boolean> {
     const sid = this.sid(slug);
+    if (sid.startsWith('att-')) return false;
     if (!(await this.o.sessions.isRunning(sid)) || !this.busy(sid)) return false;
     await this.interrupt(sid, 'stopped');
     void this.dispatchNext();
@@ -201,6 +220,10 @@ export class WorkerSupervisor implements Workers {
   /** Starts the session if needed, then pushes the task through the channel. */
   private async dispatch(t: TaskRow): Promise<boolean> {
     const sid = t.session_id;
+    if (sid.startsWith('att-')) {
+      this.core.store.db.prepare('DELETE FROM tasks WHERE id = ?').run(t.id);
+      return (await this.sendAttached(sid, t.text, {})).status === 'sent';
+    }
     const slug = sid.replace(/^jw-/, '');
     const model = getSetting(this.core.store.db, `model.${t.id}`) ?? this.core.guard.workerModel(false);
     const up = await this.ensureRunning(slug, model);
@@ -275,6 +298,16 @@ export class WorkerSupervisor implements Workers {
       if (this.busy(t.session_id)) continue;
       if (!this.core.guard.checkNewTask({}).allow) return;
       await this.dispatch(t);
+    }
+  }
+
+  /** Router-only / reserve line: running tasks get wrap_up (Section 10.2). */
+  wrapUpAll(reason: string): void {
+    for (const t of this.core.store.tasksWithStatus(ACTIVE)) {
+      const l = this.liveOf(t.session_id);
+      if (l.wrapUpSent) continue;
+      l.wrapUpSent = true;
+      this.o.hub.sendMessage(t.session_id, { id: randomUUID(), kind: 'wrap_up', text: `Wrap up now: ${reason}. Commit, push, and report done within 5 minutes.` });
     }
   }
 
@@ -357,6 +390,10 @@ export class WorkerSupervisor implements Workers {
     const reportTimeout = this.o.reportTimeoutMs ?? 60_000;
     for (const t of this.core.store.tasksWithStatus(ACTIVE)) {
       const sid = t.session_id;
+      if (sid.startsWith('att-')) {
+        if (!this.o.hub.isConnected(sid)) await this.markDead(sid);
+        continue;
+      }
       if (!(await this.o.sessions.isRunning(sid))) {
         await this.markDead(sid);
         continue;

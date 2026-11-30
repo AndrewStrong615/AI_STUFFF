@@ -27,13 +27,14 @@ async function main(): Promise<void> {
   const app = await buildApp({
     env, db, sessions, cloud: new CliCloudAdapter(),
     matchIntent, resolveProject,
-    git: new CliGit(github), prs: new GitHubPrs(github),
+    git: new CliGit(github), prs: new GitHubPrs(github), github,
     countTmux: async () => (await listTmuxSessions()).length,
     logger: { level: env.LOG_LEVEL },
   });
   await app.fastify.listen({ port: env.PORT, host: env.HOST });
   await app.workers.adopt();
   app.workers.startTicking();
+  app.cloud.startPolling();
   app.supervisor.scheduleNightlyBrainRestart();
   void app.supervisor.ensureBrain();
 }
