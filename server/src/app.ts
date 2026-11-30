@@ -126,6 +126,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
       usage: u,
       guard_mode: u.mode,
       muted_until: core.mutedUntil(),
+      settings: Object.fromEntries(SETTINGS_KEYS.map((k) => [k, parseSetting(getSetting(deps.db, k))])),
     };
   });
 
