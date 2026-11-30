@@ -81,6 +81,7 @@ export class Core implements RouterServices {
   private readonly brain: BrainPort;
   private readonly pending = new Map<string, PendingBrain>();
   private readonly nowFn: () => number;
+  private readonly resolveFn: (query: string, projects: ProjectRef[]) => ResolveResult;
   /** Counts brain requests; tests assert router intents leave it at 0 (R21). */
   brainCalls = 0;
   routerHandled = 0;
@@ -94,6 +95,7 @@ export class Core implements RouterServices {
     this.guard = d.guard ?? new StaticGuard();
     this.cloud = d.cloud;
     this.nowFn = d.now ?? Date.now;
+    this.resolveFn = d.resolveProject;
     this.router = new Router({ matchIntent: d.matchIntent, resolveProject: d.resolveProject, services: this });
   }
 
@@ -112,12 +114,54 @@ export class Core implements RouterServices {
       this.say(refusal, channel, 'router');
       return;
     }
+    if (!this.brain.connected()) {
+      this.say("My brain session isn't connected right now, so I can only do simple commands like what's running.", channel, 'router');
+      this.onBrainMissing?.();
+      return;
+    }
     const context = this.recentExchanges(text);
     const msg_id = randomUUID().replace(/-/g, '');
     this.pending.set(msg_id, { channel, started: this.nowFn() });
     this.brainCalls++;
     this.bus.emit('assistant_text', { text: '', speak: false, handled_by: 'brain', pending: true });
-    await this.brain.ask({ msg_id, text, context });
+    try {
+      await this.brain.ask({ msg_id, text, context });
+    } catch {
+      this.pending.delete(msg_id);
+      this.say("I couldn't reach my brain session. Try again in a moment.", channel, 'router');
+      this.onBrainMissing?.();
+    }
+  }
+
+  /** Hook for the supervisor to (re)start the brain when it's missing. */
+  onBrainMissing?: () => void;
+  /** Hook for Phase 3 project cloning. */
+  projectAdder?: (p: { name: string; repoUrl: string; aliases?: string[] }) => Promise<import('./projects/service.js').ProjectRow>;
+  /** Hook for Phase 6 cloud follow-ups. */
+  cloudMessenger?: (session: string, text: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Hook for Phase 3 report handling; default stores an update. */
+  reportHandler?: (sessionId: string, r: { kind: string; text: string; branch?: string | null; pr_url?: string | null }) => Promise<void>;
+
+  resolve(q: string): ResolveResult {
+    return this.resolveFn(q, this.projects());
+  }
+
+  async addProject(p: { name: string; repoUrl: string; aliases?: string[] }) {
+    const row = this.projectAdder ? await this.projectAdder(p) : this.projectsSvc.add(p);
+    this.bus.emit('state');
+    return row;
+  }
+
+  async messageCloud(session: string, text: string): Promise<{ ok: boolean; error?: string }> {
+    if (!this.cloudMessenger) return { ok: false, error: 'cloud sessions are not set up yet' };
+    return this.cloudMessenger(session, text);
+  }
+
+  async onReport(sessionId: string, r: { kind: string; text: string; branch?: string | null; pr_url?: string | null }): Promise<void> {
+    this.store.touchSession(sessionId);
+    if (this.reportHandler) return this.reportHandler(sessionId, r);
+    const u = this.store.addUpdate({ session_id: sessionId, task_id: null, kind: r.kind, priority: 'normal', text: r.text });
+    this.bus.emit('update', u);
   }
 
   /** The brain's reply tool lands here. */

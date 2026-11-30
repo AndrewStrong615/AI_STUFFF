@@ -11,6 +11,10 @@ import { Auth } from './auth.js';
 import { Core, type GuardPort, type Workers } from './core.js';
 import type { BrainPort } from './brain.js';
 import { BrowserSockets } from './ws.js';
+import { Hub } from './hub.js';
+import { HubBrain } from './hubBrain.js';
+import { registerTools } from './brainTools.js';
+import { Supervisor } from './sessions/supervisor.js';
 import type { IntentMatch, ProjectRef, ResolveResult } from './router/types.js';
 
 export interface AppDeps {
@@ -18,7 +22,8 @@ export interface AppDeps {
   db: DB;
   sessions: SessionAdapter;
   cloud: CloudAdapter;
-  brain: BrainPort;
+  /** Defaults to the hub-backed brain. Tests may pass FakeBrain. */
+  brain?: BrainPort;
   matchIntent: (text: string) => IntentMatch | null;
   resolveProject: (query: string, projects: ProjectRef[]) => ResolveResult;
   countTmux: () => Promise<number>;
@@ -35,6 +40,8 @@ export interface App {
   core: Core;
   auth: Auth;
   browsers: BrowserSockets;
+  hub: Hub;
+  supervisor: Supervisor;
   deps: AppDeps;
   hubClients: () => number;
   /** Extra upgrade handlers by path (the hub registers /hub in Phase 2). */
@@ -49,8 +56,9 @@ const SETTINGS_KEYS = [
 export async function buildApp(deps: AppDeps): Promise<App> {
   const fastify = Fastify({ logger: deps.logger ?? false, trustProxy: '127.0.0.1' });
   const bus = deps.bus ?? new Bus();
+  const hub = new Hub({ token: deps.env.JARVIS_HUB_TOKEN, log: fastify.log });
   const core = new Core({
-    db: deps.db, bus, brain: deps.brain, matchIntent: deps.matchIntent, resolveProject: deps.resolveProject,
+    db: deps.db, bus, brain: deps.brain ?? new HubBrain(hub), matchIntent: deps.matchIntent, resolveProject: deps.resolveProject,
     workers: deps.workers, guard: deps.guard, now: deps.now,
   });
   const auth = new Auth({
@@ -58,7 +66,33 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     secureCookie: deps.env.JARVIS_PUBLIC_URL.startsWith('https://'), now: deps.now,
   });
   const browsers = new BrowserSockets(core, deps.now);
-  const app: App = { fastify, bus, core, auth, browsers, deps, hubClients: () => 0, upgrades: new Map() };
+  const alert = (sessionId: string, text: string) => {
+    const u = core.store.addUpdate({ session_id: sessionId, task_id: null, kind: 'blocked', priority: 'high', text });
+    bus.emit('update', u);
+  };
+  const supervisor = new Supervisor({
+    sessions: deps.sessions, hub, core, brainDir: deps.env.BRAIN_DIR,
+    autoConfirmDevChannel: deps.env.AUTO_CONFIRM_DEV_CHANNEL, alert, log: fastify.log, now: deps.now,
+  });
+  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, deps, hubClients: () => hub.count(), upgrades: new Map() };
+  registerTools(hub, core);
+  app.upgrades.set('/hub', (req, socket, head) => hub.handleUpgrade(req, socket, head));
+  hub.on('connected', (c) => {
+    if (c.role === 'brain') core.store.upsertSession({ id: 'brain', kind: 'brain', label: 'JARVIS brain', status: 'idle' });
+    else if (c.role === 'attached') core.store.upsertSession({ id: c.sessionId, kind: 'attached', label: `${c.device ?? 'laptop'} · ${c.cwd ?? c.session}`, status: 'idle' });
+    bus.emit('state');
+  });
+  hub.on('disconnected', (c) => {
+    if (c.role !== 'worker') core.store.setSessionStatus(c.sessionId, 'stopped');
+    bus.emit('state');
+  });
+  let brainRetry = 0;
+  core.onBrainMissing = () => {
+    if (deps.brain) return; // a test fake
+    if (core.now() - brainRetry < 60_000) return;
+    brainRetry = core.now();
+    void supervisor.ensureBrain();
+  };
 
   await auth.register(fastify);
 
@@ -132,7 +166,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   });
 
   serveWeb(fastify, deps.env.WEB_DIST);
-  fastify.addHook('onClose', async () => browsers.close());
+  fastify.addHook('onClose', async () => { browsers.close(); hub.close(); supervisor.stop(); });
   return app;
 }
 

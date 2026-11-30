@@ -6,6 +6,7 @@ import { buildApp, type AppDeps, type App } from '../server/src/app.js';
 import { FakeSessionAdapter } from '../server/src/adapters/fakes/sessionAdapter.js';
 import { FakeCloudAdapter } from '../server/src/adapters/fakes/cloudAdapter.js';
 import { FakeBrain } from '../server/src/adapters/fakes/fakeBrain.js';
+import { FakeClaude, type FakeClaudeOptions } from '../server/src/adapters/fakes/fakeClaude.js';
 import type { IntentMatch, ProjectRef, ResolveResult } from '../server/src/router/types.js';
 
 export const PASSPHRASE = 'correct horse battery staple';
@@ -41,10 +42,11 @@ export function stubResolve(q: string, projects: ProjectRef[]): ResolveResult {
   return { status: 'not_found' };
 }
 
-export async function makeTestApp(over: Partial<AppDeps> = {}, envOver: Record<string, string> = {}) {
+export async function makeTestApp(over: Partial<AppDeps> & { hubBrain?: boolean } = {}, envOver: Record<string, string> = {}) {
   const sessions = new FakeSessionAdapter();
   const cloud = new FakeCloudAdapter();
-  const brain = new FakeBrain();
+  const brain = over.hubBrain ? undefined : new FakeBrain();
+  delete over.hubBrain;
   const env = testEnv(envOver);
   const deps: AppDeps = {
     env, db: openDb(':memory:'), sessions, cloud, brain,
@@ -54,7 +56,22 @@ export async function makeTestApp(over: Partial<AppDeps> = {}, envOver: Record<s
   };
   const app = await buildApp(deps);
   if (deps.brain instanceof FakeBrain) deps.brain.reply = (id, text) => app.core.brainReply(id, text);
-  return { app, sessions, cloud, brain, db: deps.db, env };
+  return { app, sessions, cloud, brain: brain!, db: deps.db, env };
+}
+
+export async function fakeClaude(port: number, o: Partial<FakeClaudeOptions> & { role: FakeClaudeOptions['role']; session: string }) {
+  const f = new FakeClaude({ url: `ws://127.0.0.1:${port}/hub`, token: 'hubtoken', ...o });
+  await f.connect();
+  return f;
+}
+
+export async function until(pred: () => boolean | Promise<boolean>, timeoutMs = 3000, stepMs = 10): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (await pred()) return;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  throw new Error('until: condition not met');
 }
 
 export async function login(app: App): Promise<string> {
