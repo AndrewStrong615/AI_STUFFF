@@ -1,0 +1,8 @@
+# Shell scripts run inside Linux/macOS even when the repo is checked out or packaged on Windows.
+*.sh text eol=lf
+*.command text eol=lf
+mac/app/JARVIS text eol=lf
+bin/*.js text eol=lf
+*.cmd text eol=crlf
+*.icns binary
+*.ico binary
