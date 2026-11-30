@@ -202,4 +202,17 @@ describe('check-zero-cost.sh', () => {
       expect(r.stdout).not.toContain(SECRET);
     });
   });
+
+  it('on WSL (Windows) skips the box-size check and scans ~/.jarvis/jarvis.env', () => {
+    file('.jarvis/jarvis.env', `ANTHROPIC_API_KEY=${SECRET}\n`);
+    const r = spawnSync('bash', [SCRIPT], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', HOME: dir, ZERO_COST_PLATFORM: 'WSL', ZERO_COST_CPUINFO: '/nope' },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('Running on your own Windows PC');
+    expect(r.stdout).toContain(`${dir}/.jarvis/jarvis.env`);
+    expect(r.stdout).not.toContain('Always Free');
+    expect(r.stdout).not.toContain(SECRET);
+  });
 });

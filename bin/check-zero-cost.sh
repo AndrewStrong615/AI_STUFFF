@@ -12,8 +12,9 @@
 #   ZERO_COST_CPUINFO   default /proc/cpuinfo
 #   ZERO_COST_MEMINFO   default /proc/meminfo
 #   ZERO_COST_MAX_CORES (2)   ZERO_COST_MAX_MEM_GB (12)
-#   ZERO_COST_PLATFORM  default `uname -s`. On Darwin (a Mac install) the box-size check is skipped,
-#                       launchd agents are scanned instead of systemd units, and so is `launchctl getenv`.
+#   ZERO_COST_PLATFORM  default `uname -s`, or WSL inside Windows' Linux. On Darwin (a Mac install) and WSL
+#                       (a Windows install) the box-size check is skipped and ~/.jarvis/jarvis.env is scanned;
+#                       on Darwin launchd agents are scanned instead of systemd units, and so is `launchctl getenv`.
 #   ZERO_COST_PLISTS    colon-separated launchd plists (Mac)
 #   ZERO_COST_LAUNCHCTL set to 0 to skip `launchctl getenv` (Mac; used by the tests)
 # Written for bash 3.2 too (the Mac's /bin/bash).
@@ -21,11 +22,17 @@ set -u
 
 HOME_DIR="${HOME:-/root}"
 PLATFORM="${ZERO_COST_PLATFORM-$(uname -s)}"
-if [ "$PLATFORM" = "Darwin" ]; then
+# WSL (the Windows install): a Linux user-mode install on someone's own PC, like the Mac one.
+if [ -z "${ZERO_COST_PLATFORM-}" ] && [ "$PLATFORM" = "Linux" ] && grep -qi microsoft /proc/version 2>/dev/null; then PLATFORM=WSL; fi
+if [ "$PLATFORM" = "Darwin" ] || [ "$PLATFORM" = "WSL" ]; then
   JHOME="${JARVIS_HOME:-$HOME_DIR/.jarvis}"
   FILES="${ZERO_COST_FILES-$JHOME/jarvis.env:$HOME_DIR/.zshrc:$HOME_DIR/.zprofile:$HOME_DIR/.zshenv:$HOME_DIR/.bashrc:$HOME_DIR/.bash_profile:$HOME_DIR/.profile:/etc/zshenv:/etc/zprofile:/etc/zshrc}"
   UNITS="${ZERO_COST_UNITS-}"
-  PLISTS="${ZERO_COST_PLISTS-$HOME_DIR/Library/LaunchAgents/com.jarvis.server.plist:$HOME_DIR/Library/LaunchAgents/com.jarvis.awake.plist}"
+  if [ "$PLATFORM" = "Darwin" ]; then
+    PLISTS="${ZERO_COST_PLISTS-$HOME_DIR/Library/LaunchAgents/com.jarvis.server.plist:$HOME_DIR/Library/LaunchAgents/com.jarvis.awake.plist}"
+  else
+    PLISTS="${ZERO_COST_PLISTS-}"
+  fi
 else
   FILES="${ZERO_COST_FILES-/etc/jarvis.env:$HOME_DIR/.bashrc:$HOME_DIR/.profile:$HOME_DIR/.bash_profile:$HOME_DIR/.zshrc:/etc/environment}"
   UNITS="${ZERO_COST_UNITS-/etc/systemd/system/jarvis.service:/lib/systemd/system/jarvis.service:/usr/lib/systemd/system/jarvis.service}"
@@ -157,6 +164,8 @@ done
 # 3. Box size vs the free shape (a cloud box only; a Mac at home has nothing to keep on a free tier).
 if [ "$PLATFORM" = "Darwin" ]; then
   ok "Running on your own Mac: no cloud server to keep on a free tier"
+elif [ "$PLATFORM" = "WSL" ]; then
+  ok "Running on your own Windows PC: no cloud server to keep on a free tier"
 elif [ -r "$CPUINFO" ]; then
   cores=$(grep -cE '^processor[[:space:]]*:' "$CPUINFO" || true)
   if [ "${cores:-0}" -gt "$MAX_CORES" ]; then
@@ -167,7 +176,7 @@ elif [ -r "$CPUINFO" ]; then
 else
   warn "Couldn't read $CPUINFO to check the core count"
 fi
-if [ "$PLATFORM" = "Darwin" ]; then
+if [ "$PLATFORM" = "Darwin" ] || [ "$PLATFORM" = "WSL" ]; then
   :
 elif [ -r "$MEMINFO" ]; then
   mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' "$MEMINFO")
@@ -186,7 +195,7 @@ fi
 echo
 echo "Check these by hand:"
 echo "  [ ] Extra usage is off in Claude → Settings → Usage"
-[ "$PLATFORM" = "Darwin" ] || echo "  [ ] The Oracle Cloud account is still on Always Free (no upgrade to Pay As You Go)"
+[ "$PLATFORM" = "Darwin" ] || [ "$PLATFORM" = "WSL" ] || echo "  [ ] The Oracle Cloud account is still on Always Free (no upgrade to Pay As You Go)"
 echo "  [ ] Tailscale is on the free Personal plan"
 echo
 
