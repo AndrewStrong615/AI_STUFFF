@@ -1,0 +1,25 @@
+{
+  "name": "@jarvis/server",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p . && cp src/db/schema.sql dist/db/schema.sql",
+    "dev": "tsx watch src/index.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.0",
+    "bcryptjs": "^3.0.0",
+    "better-sqlite3": "^12.0.0",
+    "fastify": "^5.2.0",
+    "fuse.js": "^7.0.0",
+    "pino": "^9.6.0",
+    "ws": "^8.18.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/ws": "^8.5.13"
+  }
+}
