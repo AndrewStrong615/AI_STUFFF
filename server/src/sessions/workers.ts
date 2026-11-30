@@ -339,13 +339,13 @@ export class WorkerSupervisor implements Workers {
     this.core.store.db.prepare("UPDATE approvals SET status = 'expired' WHERE session_id = ? AND status = 'pending' AND request_id LIKE 'keep-%'").run(sid);
   }
 
-  emitUpdate(sid: string | null, taskId: string | null, kind: string, text: string, o: { prOpened?: boolean; say?: string } = {}): void {
+  emitUpdate(sid: string | null, taskId: string | null, kind: string, text: string, o: { prOpened?: boolean; say?: string; noPush?: boolean } = {}): void {
     const priority = isKind(kind) ? PRIORITY[kind] : 'normal';
     const u = this.core.store.addUpdate({ session_id: sid, task_id: taskId, kind, priority, text });
     const project = sid ? this.projectName(sid) : 'JARVIS';
     // mute_updates silences everything except approval and question (Section 8).
     const muted = this.core.mutedUntil() > this.now() && kind !== 'approval' && kind !== 'question';
-    this.core.bus.emit('update', { ...u, speak: !muted && (isKind(kind) ? SPOKEN[kind] : false), say: o.say ?? spokenText(kind, project, text, o) });
+    this.core.bus.emit('update', { ...u, speak: !muted && (isKind(kind) ? SPOKEN[kind] : false), say: o.say ?? spokenText(kind, project, text, o), ...(o.noPush ? { noPush: true } : {}) });
     this.core.bus.emit('state');
   }
 

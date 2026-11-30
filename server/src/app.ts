@@ -17,6 +17,7 @@ import { registerTools } from './brainTools.js';
 import { Supervisor } from './sessions/supervisor.js';
 import { WorkerSupervisor, type GitRunner, type PrOpener } from './sessions/workers.js';
 import { StaticGuard } from './core.js';
+import { Ntfy } from './notify/ntfy.js';
 import type { IntentMatch, ProjectRef, ResolveResult } from './router/types.js';
 
 export interface AppDeps {
@@ -33,6 +34,7 @@ export interface AppDeps {
   guard?: GuardPort;
   git?: GitRunner;
   prs?: PrOpener;
+  ntfy?: Ntfy;
   bus?: Bus;
   logger?: boolean | object;
   now?: () => number;
@@ -47,6 +49,7 @@ export interface App {
   hub: Hub;
   supervisor: Supervisor;
   workers: WorkerSupervisor;
+  ntfy: Ntfy;
   deps: AppDeps;
   hubClients: () => number;
   /** Extra upgrade handlers by path (the hub registers /hub in Phase 2). */
@@ -85,9 +88,31 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     prs: deps.prs, taskMaxMinutes: deps.env.TASK_MAX_MINUTES, now: deps.now, log: fastify.log,
   });
   if (!deps.workers) core.workers = workers;
-  alertSink = (sid, text) => workers.emitUpdate(sid, null, 'blocked', text, { say: text });
+  const ntfy = deps.ntfy ?? new Ntfy({ topic: deps.env.NTFY_TOPIC, baseUrl: deps.env.NTFY_URL, publicUrl: deps.env.JARVIS_PUBLIC_URL, now: deps.now, log: fastify.log });
+  alertSink = (sid, text) => {
+    workers.emitUpdate(sid, null, 'blocked', text, { say: text, noPush: true });
+    // Supervisor alerts (e.g. confirm the dev-channel warning over SSH) are always pushed.
+    void ntfy.push({ title: `JARVIS · ${sid === 'brain' ? 'brain' : workers.projectName(sid)}`, body: text, priority: 'high' });
+  };
+  // Section 8 step 5: push when no browser has been connected for 60 s. If one left less than
+  // 60 s ago, check again when the 60 s are up so a closed tab still gets the push (R15).
+  const AWAY_MS = 60_000;
+  bus.on('update', (u) => {
+    if ((u as { noPush?: boolean }).noPush) return;
+    const s = u.session_id ? core.store.getSession(u.session_id) : undefined;
+    const p = {
+      kind: u.kind, priority: u.priority, session_id: u.session_id, project: u.session_id ? workers.projectName(u.session_id) : 'JARVIS',
+      slug: s?.project_slug ?? null, say: u.say ?? u.text,
+    };
+    const seen = (ms: number) => browsers.browserSeenWithin(ms);
+    void ntfy.maybePush(p, seen).then((sent) => {
+      if (sent || browsers.count() > 0) return;
+      const wait = Math.max(0, AWAY_MS - (core.now() - browsers.lastConnectedAt)) + 50;
+      setTimeout(() => { if (browsers.count() === 0) void ntfy.maybePush(p, seen); }, wait).unref();
+    });
+  });
   hub.on('permission_request', (p) => workers.onPermission(p));
-  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, deps, hubClients: () => hub.count(), upgrades: new Map() };
+  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, ntfy, deps, hubClients: () => hub.count(), upgrades: new Map() };
   registerTools(hub, core);
   app.upgrades.set('/hub', (req, socket, head) => hub.handleUpgrade(req, socket, head));
   hub.on('connected', (c) => {
