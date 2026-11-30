@@ -16,10 +16,12 @@ export interface ChatState {
   /** Text of a pending ("one moment") assistant reply, cleared by the next real reply. */
   pending: string | null;
   conn: ConnStatus;
+  /** GET /api/state `settings` (voice.*, plan, guard.*), raw. */
+  settings: Record<string, unknown> | null;
 }
 
 export const initialChatState: ChatState = {
-  items: [], sessions: [], approvals: [], usage: null, lastUpdateId: null, pending: null, conn: 'connecting',
+  items: [], sessions: [], approvals: [], usage: null, lastUpdateId: null, pending: null, conn: 'connecting', settings: null,
 };
 
 export type ChatAction =
@@ -97,7 +99,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 function applyServer(state: ChatState, msg: BrowserOut, now: number): ChatState {
   switch (msg.type) {
     case 'assistant_text': {
-      if (msg.pending) return { ...state, pending: msg.text };
+      // The server sends pending replies with empty text; show a placeholder instead.
+      if (msg.pending) return { ...state, pending: msg.text || 'Thinking…' };
       const item: ChatItem = {
         key: `l${++localSeq}`, kind: 'message', role: 'assistant', text: msg.text, handledBy: msg.handled_by, at: now,
       };
@@ -126,6 +129,7 @@ function applySnapshot(state: ChatState, data: unknown): ChatState {
   const next = { ...state };
   if (Array.isArray(d.sessions)) next.sessions = d.sessions as SessionView[];
   if (Array.isArray(d.approvals)) next.approvals = d.approvals as ApprovalView[];
+  if (d.settings && typeof d.settings === 'object') next.settings = d.settings as Record<string, unknown>;
   const u = (d.usage && typeof d.usage === 'object' ? d.usage : d) as Record<string, unknown>;
   const mode = typeof u.mode === 'string' ? u.mode : typeof d.guard_mode === 'string' ? d.guard_mode : null;
   if (mode !== null && ('five_hour_pct' in u || 'seven_day_pct' in u)) {

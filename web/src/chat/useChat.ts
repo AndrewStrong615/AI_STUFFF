@@ -2,18 +2,21 @@ import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { UnauthorizedError, type Api } from '../api';
 import { chatReducer, initialChatState } from './store';
 import { JarvisSocket, wsUrl } from './socket';
+import type { BrowserIn, BrowserOut } from '../protocol';
 
 /**
  * Loads history, keeps /ws open (reconnecting with backoff) and catches up on
  * missed updates after each reconnect. Any 401 calls onUnauthorized.
  */
-export function useChat(api: Api, onUnauthorized: () => void) {
+export function useChat(api: Api, onUnauthorized: () => void, onServer?: (msg: BrowserOut) => void) {
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const socketRef = useRef<JarvisSocket | null>(null);
   const lastIdRef = useRef<number | null>(null);
   lastIdRef.current = state.lastUpdateId;
   const unauthRef = useRef(onUnauthorized);
   unauthRef.current = onUnauthorized;
+  const serverRef = useRef(onServer);
+  serverRef.current = onServer;
 
   useEffect(() => {
     let alive = true;
@@ -27,7 +30,7 @@ export function useChat(api: Api, onUnauthorized: () => void) {
     loadSnapshot();
 
     const socket = new JarvisSocket({ url: wsUrl(window.location) }, {
-      onMessage: (msg) => dispatch({ type: 'server', msg }),
+      onMessage: (msg) => { dispatch({ type: 'server', msg }); serverRef.current?.(msg); },
       onOpen: (reconnected) => {
         dispatch({ type: 'conn', status: 'open' });
         if (!reconnected) return;
@@ -55,11 +58,18 @@ export function useChat(api: Api, onUnauthorized: () => void) {
     return ok;
   }, []);
 
+  /** Raw /ws send for the voice layer; voice user_text also shows in the chat. */
+  const send = useCallback((msg: BrowserIn) => {
+    const ok = socketRef.current?.send(msg) ?? false;
+    if (ok && msg.type === 'user_text') dispatch({ type: 'local_user', text: msg.text });
+    return ok;
+  }, []);
+
   const answerApproval = useCallback((request_id: string, decision: 'allow' | 'deny') => {
     const ok = socketRef.current?.send({ type: 'approve', request_id, decision }) ?? false;
     if (ok) dispatch({ type: 'approval_answered', request_id });
     return ok;
   }, []);
 
-  return { state, sendText, answerApproval };
+  return { state, sendText, answerApproval, send };
 }
