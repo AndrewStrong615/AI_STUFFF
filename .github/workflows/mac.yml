@@ -140,7 +140,8 @@ jobs:
           $env:WSL_UTF8 = '1'
           wsl.exe --status; "status exit $LASTEXITCODE"
           wsl.exe --version; "version exit $LASTEXITCODE"
-          wsl.exe -l -v; "list exit $LASTEXITCODE"
+          wsl.exe -l -v; "list exit $LASTEXITCODE (-1 just means no distros yet)"
+          exit 0
 
       - name: Setup installs JARVIS (non-interactive, WSL 1 because runners have no virtualization)
         shell: powershell
@@ -184,6 +185,7 @@ jobs:
           $env:WSL_UTF8 = '1'
           wsl.exe -d JARVIS -u jarvis -- bash -c 'tail -60 ~/.jarvis/logs/server.log'
           Get-ScheduledTask -TaskName JARVIS -ErrorAction SilentlyContinue | Get-ScheduledTaskInfo
+          exit 0
 
       - uses: actions/upload-artifact@v4
         with:
