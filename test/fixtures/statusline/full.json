@@ -1,0 +1,9 @@
+{
+  "session_id": "abc123",
+  "model": { "id": "claude-sonnet-5-5", "display_name": "Sonnet" },
+  "context_window": { "total_input_tokens": 36000, "context_window_size": 200000, "used_percentage": 18, "remaining_percentage": 82 },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 34.4, "resets_at": 1764480000 },
+    "seven_day": { "used_percentage": 51.6, "resets_at": 1764900000 }
+  }
+}
