@@ -1,5 +1,6 @@
 # Builds the JARVIS Mac app and tests a real install on a GitHub Mac runner (free for public repos).
-# Pushing a tag like v2.0.0 also publishes JARVIS.dmg and JARVIS-mac.zip as a GitHub release.
+# Every green push to main publishes JARVIS.dmg and JARVIS-mac.zip as the GitHub release v<package.json version>
+# (created the first time, its files replaced after that). A pushed v* tag does the same for that tag.
 # Uses no Claude usage: Claude Code is installed but never signed in, and no prompt is sent.
 name: Mac app
 on:
@@ -112,7 +113,7 @@ jobs:
             dist-mac/JARVIS-mac.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: mac
     runs-on: ubuntu-latest
     permissions:
@@ -124,5 +125,11 @@ jobs:
       - name: Publish the release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          gh release create "$GITHUB_REF_NAME" out/JARVIS.dmg out/JARVIS-mac.zip \
-            --title "JARVIS for Mac $GITHUB_REF_NAME" --notes-file mac/RELEASE_NOTES.md
+          if [ "$GITHUB_REF_TYPE" = tag ]; then TAG="$GITHUB_REF_NAME"; else TAG="v$(jq -r .version package.json)"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/JARVIS.dmg out/JARVIS-mac.zip --clobber
+            gh release edit "$TAG" --notes-file mac/RELEASE_NOTES.md
+          else
+            gh release create "$TAG" out/JARVIS.dmg out/JARVIS-mac.zip --target "$GITHUB_SHA" \
+              --title "JARVIS for Mac $TAG" --notes-file mac/RELEASE_NOTES.md --latest
+          fi
