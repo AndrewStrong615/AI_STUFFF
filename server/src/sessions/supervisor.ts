@@ -3,12 +3,16 @@ import type { Core } from '../core.js';
 import type { Hub } from '../hub.js';
 import { getSetting, setSetting } from '../db/db.js';
 import { decide, type ScreenContext } from './screens.js';
+import { recentContext, writeBrainFiles } from './brainFiles.js';
 
 export interface SupervisorOptions {
   sessions: SessionAdapter;
   hub: Hub;
   core: Core;
   brainDir: string;
+  /** install/brain/ templates; when set, CLAUDE.md is rewritten before each brain start. */
+  brainTemplateDir?: string;
+  userName?: string;
   autoConfirmDevChannel: boolean;
   /** Raise an alert to the user (update row + ntfy once Phase 4 lands). */
   alert: (sessionId: string, text: string) => void;
@@ -91,6 +95,12 @@ export class Supervisor {
       try {
         this.o.core.store.upsertSession({ id: 'brain', kind: 'brain', label: 'JARVIS brain', status: 'starting' });
         if (!(await this.o.sessions.isRunning('brain'))) {
+          if (this.o.brainTemplateDir) {
+            writeBrainFiles({
+              brainDir: this.o.brainDir, templateDir: this.o.brainTemplateDir, userName: this.o.userName ?? 'there',
+              context: recentContext(this.o.core.store, this.o.core.projectsSvc),
+            });
+          }
           await this.o.sessions.start({ id: 'brain', cwd: this.o.brainDir, role: 'brain', model: 'sonnet', resume: false });
         }
         const r = await this.watchStartup('brain');

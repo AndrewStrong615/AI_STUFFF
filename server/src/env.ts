@@ -32,6 +32,7 @@ const EnvSchema = z.object({
   PROJECTS_DIR: z.string().default(`${process.env.HOME ?? '.'}/projects`),
   BRAIN_DIR: z.string().default(`${process.env.HOME ?? '.'}/jarvis/brain`),
   WEB_DIST: z.string().default(''),
+  BRAIN_TEMPLATE_DIR: z.string().default(''),
   LOG_LEVEL: z.string().default('info'),
 });
 

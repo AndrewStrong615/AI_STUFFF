@@ -72,7 +72,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   };
   const supervisor = new Supervisor({
     sessions: deps.sessions, hub, core, brainDir: deps.env.BRAIN_DIR,
-    autoConfirmDevChannel: deps.env.AUTO_CONFIRM_DEV_CHANNEL, alert, log: fastify.log, now: deps.now,
+    autoConfirmDevChannel: deps.env.AUTO_CONFIRM_DEV_CHANNEL, alert,
+    brainTemplateDir: deps.env.BRAIN_TEMPLATE_DIR || undefined, userName: deps.env.USER_NAME, log: fastify.log, now: deps.now,
   });
   const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, deps, hubClients: () => hub.count(), upgrades: new Map() };
   registerTools(hub, core);

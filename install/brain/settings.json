@@ -1,0 +1,6 @@
+{
+  "permissions": {
+    "allow": ["mcp__jarvis__*", "WebSearch", "WebFetch"],
+    "deny": ["Bash", "Edit", "Write", "Read"]
+  }
+}
