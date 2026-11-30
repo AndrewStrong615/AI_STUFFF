@@ -121,3 +121,29 @@ export function seedProjects(app: App): void {
   app.core.projectsSvc.add({ name: 'Retina.ai', repoUrl: 'https://github.com/me/retina', aliases: ['eye'] });
   app.core.projectsSvc.add({ name: 'SAT Dive', repoUrl: 'https://github.com/me/sat-dive' });
 }
+
+/**
+ * A fake box: every worker the supervisor starts gets a ready screen and a FakeClaude
+ * worker connected to the hub, as if Claude Code had loaded jarvis-channel.
+ */
+export function fakeBox(t: Awaited<ReturnType<typeof makeTestApp>>, port: number, script?: import('../server/src/adapters/fakes/fakeClaude.js').ScriptStep[] | null) {
+  const workers = new Map<string, FakeClaude>();
+  (t.app.supervisor.o as { pollMs?: number }).pollMs = 1;
+  t.sessions.onStart = async (s) => {
+    if (s.role !== 'worker') return;
+    t.sessions.screens.set(s.id, READY_SCREEN);
+    const f = new FakeClaude({ url: `ws://127.0.0.1:${port}/hub`, token: 'hubtoken', role: 'worker', session: s.id.replace(/^jw-/, '') });
+    if (script !== undefined) f.script = script;
+    workers.set(s.id, f);
+    await f.connect();
+  };
+  return { workers, closeAll: () => { for (const f of workers.values()) f.close(); } };
+}
+
+export const READY_SCREEN = '────\n❯ \n────\n  ? for shortcuts\n';
+
+export const SIMPLE_SCRIPT: import('../server/src/adapters/fakes/fakeClaude.js').ScriptStep[] = [
+  { report: 'started', text: 'Plan: add HELLO.md on a new branch.' },
+  { report: 'progress', text: 'Wrote HELLO.md.' },
+  { report: 'done', text: 'Created HELLO.md with one line. Pushed the branch.', branch: 'jarvis/hello' },
+];

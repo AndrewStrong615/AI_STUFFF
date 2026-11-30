@@ -316,9 +316,15 @@ export class WorkerSupervisor implements Workers {
     else this.core.store.setSessionStatus(sid, 'busy');
     this.emitUpdate(sid, t?.id ?? null, r.kind, r.text, { prOpened });
     if (r.kind === 'done') {
-      this.live.delete(sid);
+      l.retries = 0;
+      l.wrapUpSent = false;
+      this.expireKeepGoing(sid);
       await this.dispatchNext();
     }
+  }
+
+  private expireKeepGoing(sid: string): void {
+    this.core.store.db.prepare("UPDATE approvals SET status = 'expired' WHERE session_id = ? AND status = 'pending' AND request_id LIKE 'keep-%'").run(sid);
   }
 
   emitUpdate(sid: string | null, taskId: string | null, kind: string, text: string, o: { prOpened?: boolean; say?: string } = {}): void {

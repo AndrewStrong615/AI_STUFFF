@@ -16,12 +16,17 @@ export interface SessionRow {
 
 /** Thin typed wrappers over the Section 9 tables. */
 export class Store {
-  constructor(readonly db: DB) {}
+  constructor(readonly db: DB, private readonly now: () => number = Date.now) {}
+
+  /** SQLite datetime('now') format, from the injected clock so tests can move time. */
+  nowIso(): string {
+    return new Date(this.now()).toISOString().slice(0, 19).replace('T', ' ');
+  }
 
   // messages
   addMessage(m: { role: 'user' | 'assistant'; channel: string; handled_by: 'router' | 'brain'; content: string }): MessageRow {
-    const r = this.db.prepare('INSERT INTO messages (role, channel, handled_by, content) VALUES (?, ?, ?, ?) RETURNING *')
-      .get(m.role, m.channel, m.handled_by, m.content);
+    const r = this.db.prepare('INSERT INTO messages (role, channel, handled_by, content, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *')
+      .get(m.role, m.channel, m.handled_by, m.content, this.nowIso());
     return r as MessageRow;
   }
   recentMessages(limit: number): MessageRow[] {
@@ -34,8 +39,8 @@ export class Store {
 
   // updates
   addUpdate(u: { session_id: string | null; task_id: string | null; kind: string; priority: string; text: string }): UpdateRow {
-    return this.db.prepare('INSERT INTO updates (session_id, task_id, kind, priority, text) VALUES (?, ?, ?, ?, ?) RETURNING *')
-      .get(u.session_id, u.task_id, u.kind, u.priority, u.text) as UpdateRow;
+    return this.db.prepare('INSERT INTO updates (session_id, task_id, kind, priority, text, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *')
+      .get(u.session_id, u.task_id, u.kind, u.priority, u.text, this.nowIso()) as UpdateRow;
   }
   updatesSince(id: number, limit = 500): UpdateRow[] {
     return this.db.prepare('SELECT * FROM updates WHERE id > ? ORDER BY id ASC LIMIT ?').all(id, limit) as UpdateRow[];
@@ -62,15 +67,15 @@ export class Store {
   }
   addApproval(a: { request_id: string; session_id: string; tool_name: string; description: string; input_preview?: string | null }): boolean {
     const r = this.db.prepare(
-      'INSERT OR IGNORE INTO approvals (request_id, session_id, tool_name, description, input_preview) VALUES (?, ?, ?, ?, ?)',
-    ).run(a.request_id, a.session_id, a.tool_name, a.description, a.input_preview ?? null);
+      'INSERT OR IGNORE INTO approvals (request_id, session_id, tool_name, description, input_preview, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(a.request_id, a.session_id, a.tool_name, a.description, a.input_preview ?? null, this.nowIso());
     return r.changes === 1;
   }
   /** Returns the session id when the approval was pending and is now answered; undefined otherwise (answers once). */
   answerApproval(requestId: string, decision: 'allow' | 'deny'): string | undefined {
     const r = this.db.prepare(
-      "UPDATE approvals SET status = ?, answered_at = datetime('now') WHERE request_id = ? AND status = 'pending' RETURNING session_id",
-    ).get(decision, requestId) as { session_id: string } | undefined;
+      "UPDATE approvals SET status = ?, answered_at = ? WHERE request_id = ? AND status = 'pending' RETURNING session_id",
+    ).get(decision, this.nowIso(), requestId) as { session_id: string } | undefined;
     return r?.session_id;
   }
   expireApprovals(sessionId: string): void {
@@ -89,10 +94,10 @@ export class Store {
     return this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
   }
   setSessionStatus(id: string, status: string): void {
-    this.db.prepare("UPDATE sessions SET status = ?, last_seen_at = datetime('now') WHERE id = ?").run(status, id);
+    this.db.prepare('UPDATE sessions SET status = ?, last_seen_at = ? WHERE id = ?').run(status, this.nowIso(), id);
   }
   touchSession(id: string): void {
-    this.db.prepare("UPDATE sessions SET last_seen_at = datetime('now') WHERE id = ?").run(id);
+    this.db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(this.nowIso(), id);
   }
   setContextPct(id: string, pct: number | null): void {
     this.db.prepare('UPDATE sessions SET context_pct = ? WHERE id = ?').run(pct, id);
@@ -106,8 +111,8 @@ export class Store {
 
   // tasks
   addTask(t: { id: string; session_id: string; text: string; status: string; overnight?: boolean }): TaskRow {
-    return this.db.prepare('INSERT INTO tasks (id, session_id, text, status, overnight) VALUES (?, ?, ?, ?, ?) RETURNING *')
-      .get(t.id, t.session_id, t.text, t.status, t.overnight ? 1 : 0) as TaskRow;
+    return this.db.prepare('INSERT INTO tasks (id, session_id, text, status, overnight, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *')
+      .get(t.id, t.session_id, t.text, t.status, t.overnight ? 1 : 0, this.nowIso()) as TaskRow;
   }
   getTask(id: string): TaskRow | undefined {
     return this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;

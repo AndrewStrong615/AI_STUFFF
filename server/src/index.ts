@@ -3,6 +3,8 @@ import { openDb } from './db/db.js';
 import { buildApp } from './app.js';
 import { TmuxSessionAdapter, listTmuxSessions } from './adapters/tmux.js';
 import { CliCloudAdapter } from './adapters/cloudCli.js';
+import { GitHub } from './sessions/github.js';
+import { CliGit, GitHubPrs } from './sessions/git.js';
 import { matchIntent } from './router/intents.js';
 import { resolveProject } from './projects/resolve.js';
 
@@ -21,13 +23,17 @@ async function main(): Promise<void> {
   const sessions = new TmuxSessionAdapter({
     hubUrl: `ws://127.0.0.1:${env.PORT}/hub`, hubToken: env.JARVIS_HUB_TOKEN, remoteControl: true,
   });
+  const github = new GitHub({ token: env.GITHUB_TOKEN });
   const app = await buildApp({
     env, db, sessions, cloud: new CliCloudAdapter(),
     matchIntent, resolveProject,
+    git: new CliGit(github), prs: new GitHubPrs(github),
     countTmux: async () => (await listTmuxSessions()).length,
     logger: { level: env.LOG_LEVEL },
   });
   await app.fastify.listen({ port: env.PORT, host: env.HOST });
+  await app.workers.adopt();
+  app.workers.startTicking();
   app.supervisor.scheduleNightlyBrainRestart();
   void app.supervisor.ensureBrain();
 }

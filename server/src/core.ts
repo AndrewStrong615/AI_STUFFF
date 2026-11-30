@@ -102,13 +102,13 @@ export class Core implements RouterServices {
 
   constructor(d: CoreDeps) {
     this.bus = d.bus ?? new Bus();
-    this.store = new Store(d.db);
+    this.nowFn = d.now ?? Date.now;
+    this.store = new Store(d.db, this.nowFn);
     this.projectsSvc = new ProjectService(d.db);
     this.brain = d.brain;
     this.workers = d.workers ?? new QueueOnlyWorkers(this.store);
     this.guard = d.guard ?? new StaticGuard();
     this.cloud = d.cloud;
-    this.nowFn = d.now ?? Date.now;
     this.resolveFn = d.resolveProject;
     this.router = new Router({ matchIntent: d.matchIntent, resolveProject: d.resolveProject, services: this });
   }

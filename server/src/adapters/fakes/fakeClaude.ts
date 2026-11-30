@@ -40,6 +40,8 @@ export class FakeClaude {
   /** Called for every incoming message, before the built-in behaviour. */
   onMessage?: (m: { id: string; kind: string; text: string }) => void;
   scriptsDone = 0;
+  /** Worker: answer wrap_up with a done report. */
+  wrapUpReply = true;
 
   constructor(readonly opts: FakeClaudeOptions) {}
 
@@ -79,7 +81,7 @@ export class FakeClaude {
       return;
     }
     if (this.opts.role !== 'brain' && msg.kind === 'task' && this.script) await this.play(this.script);
-    if (this.opts.role !== 'brain' && msg.kind === 'wrap_up') {
+    if (this.opts.role !== 'brain' && msg.kind === 'wrap_up' && this.wrapUpReply) {
       await this.callTool('report', { kind: 'done', text: 'Wrapped up as asked.', branch: 'jarvis/fake-change' });
     }
   }
