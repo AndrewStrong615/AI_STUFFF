@@ -1,0 +1,40 @@
+#!/bin/bash
+# The JARVIS app (Contents/MacOS/JARVIS). First launch, or a newer version: set up in Terminal.
+# After that: make sure JARVIS is running, then open it in your browser.
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+JHOME="${JARVIS_HOME:-$HOME/.jarvis}"
+AGENT="$HOME/Library/LaunchAgents/com.jarvis.server.plist"
+BUNDLED="$(cat "$RES/payload/VERSION" 2>/dev/null)"
+INSTALLED="$(cat "$JHOME/installed-version" 2>/dev/null)"
+
+if [ ! -f "$JHOME/jarvis.env" ] || [ ! -f "$AGENT" ] || [ "$BUNDLED" != "$INSTALLED" ]; then
+  # Copy the installer out of the (read-only, quarantined) download, then run it in Terminal so
+  # you can answer its questions.
+  STAGE="$JHOME/setup"
+  mkdir -p "$JHOME" && chmod 700 "$JHOME"
+  rm -rf "$STAGE" && ditto "$RES/payload" "$STAGE"
+  xattr -dr com.apple.quarantine "$STAGE" 2>/dev/null
+  chmod +x "$STAGE/mac/"*.sh "$STAGE/mac/Set up JARVIS.command"
+  if [ -n "${JARVIS_NONINTERACTIVE:-}" ]; then
+    exec /bin/bash "$STAGE/mac/install-mac.sh"
+  fi
+  open -a Terminal "$STAGE/mac/Set up JARVIS.command"
+  exit 0
+fi
+
+U="$(id -u)"
+launchctl print "gui/$U/com.jarvis.awake" >/dev/null 2>&1 || launchctl bootstrap "gui/$U" "$HOME/Library/LaunchAgents/com.jarvis.awake.plist" 2>/dev/null
+launchctl print "gui/$U/com.jarvis.server" >/dev/null 2>&1 || launchctl bootstrap "gui/$U" "$AGENT" 2>/dev/null
+launchctl kickstart "gui/$U/com.jarvis.server" 2>/dev/null
+PORT="$(grep -E '^PORT=' "$JHOME/jarvis.env" | cut -d= -f2)"
+URL="$(grep -E '^JARVIS_PUBLIC_URL=' "$JHOME/jarvis.env" | cut -d= -f2-)"
+for _ in $(seq 1 30); do
+  curl -fsS "http://127.0.0.1:${PORT:-8080}/healthz" >/dev/null 2>&1 && break
+  sleep 0.5
+done
+if ! curl -fsS "http://127.0.0.1:${PORT:-8080}/healthz" >/dev/null 2>&1; then
+  osascript -e 'display alert "JARVIS didn'"'"'t start" message "Its log is in ~/Library/Logs/JARVIS/server.log. Opening JARVIS again re-checks it."' >/dev/null 2>&1
+  open "$HOME/Library/Logs/JARVIS/server.log"
+  exit 1
+fi
+[ -n "${JARVIS_NO_OPEN:-}" ] || open "${URL:-http://localhost:8080}"

@@ -27,7 +27,7 @@ async function main(): Promise<void> {
   const app = await buildApp({
     env, db, sessions, cloud: new CliCloudAdapter(),
     matchIntent, resolveProject,
-    git: new CliGit(github), prs: new GitHubPrs(github), github,
+    git: new CliGit(github, { credentialFile: env.GIT_CREDENTIAL_FILE || undefined }), prs: new GitHubPrs(github), github,
     countTmux: async () => (await listTmuxSessions()).length,
     logger: { level: env.LOG_LEVEL },
   });

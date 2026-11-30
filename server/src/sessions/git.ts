@@ -7,11 +7,12 @@ const run = promisify(execFile);
 
 /**
  * Clones with the token for this one command only, then resets origin to the plain URL so the
- * token never lands in .git/config. Pushes from workers use the git credential store that
- * install.sh sets up for the jarvis user.
+ * token never lands in .git/config. Pushes from workers use a git credential store: on the Linux box
+ * that's the jarvis user's global one (install.sh); on a Mac it's JARVIS's own file, set per clone so
+ * the user's other repos and their global git config are left alone (mac/install-mac.sh).
  */
 export class CliGit implements GitRunner {
-  constructor(private readonly gh: GitHub) {}
+  constructor(private readonly gh: GitHub, private readonly opts: { credentialFile?: string } = {}) {}
   async clone(repoUrl: string, dir: string): Promise<void> {
     const { owner, repo } = GitHub.parseRepo(repoUrl);
     const plain = `https://github.com/${owner}/${repo}.git`;
@@ -21,7 +22,18 @@ export class CliGit implements GitRunner {
       throw new Error(this.gh.redact(`git clone failed: ${(err as Error).message}`));
     }
     await run('git', ['-C', dir, 'remote', 'set-url', 'origin', plain]);
+    if (this.opts.credentialFile) await useCredentialFile(dir, this.opts.credentialFile);
   }
+}
+
+/**
+ * Points one clone at JARVIS's credential file. The empty helper first clears any helpers from the
+ * user's global config (such as osxkeychain) for this repo only.
+ */
+export async function useCredentialFile(dir: string, file: string): Promise<void> {
+  await run('git', ['-C', dir, 'config', '--local', '--unset-all', 'credential.helper']).catch(() => undefined);
+  await run('git', ['-C', dir, 'config', '--local', '--add', 'credential.helper', '']);
+  await run('git', ['-C', dir, 'config', '--local', '--add', 'credential.helper', `store --file=${file}`]);
 }
 
 export class GitHubPrs implements PrOpener {
