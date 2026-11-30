@@ -37,3 +37,10 @@ describe('startup screens (Section 7.2)', () => {
     expect(selectOption(s, /local development/)).toEqual(['Up', 'Enter']);
   });
 });
+
+describe('trust prompt variant that lists pre-approved permissions', () => {
+  it('is still answered with Yes', () => {
+    const s = readFileSync(new URL('../fixtures/screens/trust-folder-with-settings.txt', import.meta.url), 'utf8');
+    expect(decide(s, { autoConfirmDevChannel: true, remoteControlAnswered: false })).toMatchObject({ action: 'keys', keys: ['Down', 'Enter'] });
+  });
+});

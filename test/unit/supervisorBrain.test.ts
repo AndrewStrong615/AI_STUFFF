@@ -75,3 +75,17 @@ describe('supervisor: brain start and screens', () => {
     expect(msUntilLocal(4, 0, after)).toBe(23 * 60 * 60 * 1000);
   });
 });
+
+describe('supervisor resends keys when a dialog ignores them', () => {
+  it('sends again after 2 s on the same screen, at most 3 times', async () => {
+    let now = 0;
+    const t = await makeTestApp({ now: () => now }, { AUTO_CONFIRM_DEV_CHANNEL: 'true' });
+    (t.app.supervisor.o as { pollMs?: number; sleep?: (ms: number) => Promise<void> }).pollMs = 500;
+    (t.app.supervisor as unknown as { sleep: (ms: number) => Promise<void> }).sleep = async (ms) => { now += ms; };
+    t.sessions.screens.set('brain', fx('trust-folder.txt'));
+    let sends = 0;
+    t.sessions.onKeys = () => { sends++; if (sends === 2) t.sessions.screens.set('brain', fx('ready.txt')); };
+    expect(await t.app.supervisor.ensureBrain()).toBe('ready');
+    expect(sends).toBe(2);
+  });
+});

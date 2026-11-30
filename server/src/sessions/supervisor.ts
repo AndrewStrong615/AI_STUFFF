@@ -50,7 +50,9 @@ export class Supervisor {
   async watchStartup(id: string): Promise<StartupResult> {
     const pollMs = this.o.pollMs ?? 500;
     const deadline = this.now() + (this.o.startupTimeoutMs ?? 30_000);
-    let lastKeys = '';
+    let lastSig = '';
+    let lastSentAt = 0;
+    let attempts = 0;
     while (this.now() <= deadline) {
       if (!(await this.o.sessions.isRunning(id))) return 'died';
       const screen = await this.o.sessions.screen(id);
@@ -58,11 +60,16 @@ export class Supervisor {
       if (d.action === 'ready') return 'ready';
       if (d.action === 'keys') {
         const sig = `${d.note}|${screen}`;
-        if (sig !== lastKeys) {
+        // A dialog can draw before it accepts input. If the same screen is still there 2 s after
+        // the keys went in, send them again (up to 3 times).
+        const stuck = sig === lastSig && this.now() - lastSentAt >= 2000 && attempts < 3;
+        if (sig !== lastSig || stuck) {
+          attempts = sig === lastSig ? attempts + 1 : 1;
           await this.o.sessions.keys(id, d.keys);
-          this.o.log?.info({ id, keys: d.keys }, `supervisor: ${d.note}`);
+          this.o.log?.info({ id, keys: d.keys, attempt: attempts }, `supervisor: ${d.note}`);
           if (d.markRemoteControl) setSetting(this.o.core.store.db, RC_SETTING, 'true');
-          lastKeys = sig;
+          lastSig = sig;
+          lastSentAt = this.now();
         }
       } else if (d.action === 'alert') {
         if (d.reason === 'dev_channel_confirm_needed') {

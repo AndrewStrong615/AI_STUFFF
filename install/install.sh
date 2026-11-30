@@ -21,15 +21,17 @@ command -v claude >/dev/null || die "Claude Code is missing (curl -fsSL https://
 
 say "1/7 Building server, channel and web app"
 cd "$REPO"
-npm ci
-npm run build
+if [ "${INSTALL_SKIP_BUILD:-}" != "1" ]; then   # set INSTALL_SKIP_BUILD=1 if you already ran npm ci && npm run build
+  npm ci
+  npm run build
+fi
 sudo mkdir -p "$PREFIX"
 sudo rsync -a --delete --exclude .git --exclude test-results --exclude playwright-report "$REPO/" "$PREFIX/"
 sudo chown -R jarvis:jarvis "$PREFIX"
 chmod +x "$PREFIX/bin/check-zero-cost.sh" "$PREFIX/install/check-zero-cost.sh"
 
 say "2/7 Settings and secrets"
-existing() { sudo test -f "$ENV_FILE" && sudo grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2- || true; }
+existing() { sudo test -f "$ENV_FILE" && sudo grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2- | sed "s/^'\(.*\)'$/\1/" || true; }
 rand_hex() { node -e "console.log(require('crypto').randomBytes($1).toString('hex'))"; }
 
 PASS_HASH="$(existing JARVIS_PASSPHRASE_HASH)"
@@ -55,7 +57,10 @@ done
 SESSION_SECRET="$(existing SESSION_SECRET)"; [ -n "$SESSION_SECRET" ] || SESSION_SECRET="$(rand_hex 32)"
 HUB_TOKEN="$(existing JARVIS_HUB_TOKEN)"; [ -n "$HUB_TOKEN" ] || HUB_TOKEN="$(rand_hex 32)"
 NTFY_TOPIC="$(existing NTFY_TOPIC)"; [ -n "$NTFY_TOPIC" ] || NTFY_TOPIC="jarvis-$(rand_hex 16)"
-TS_NAME="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+TS_NAME=""
+if command -v tailscale >/dev/null; then
+  TS_NAME="$( (tailscale status --json 2>/dev/null || echo '{}') | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+fi
 PUBLIC_URL="${JARVIS_PUBLIC_URL:-$(existing JARVIS_PUBLIC_URL)}"
 [ -n "$PUBLIC_URL" ] || PUBLIC_URL="https://${TS_NAME:-jarvis.example.ts.net}"
 USER_NAME="${USER_NAME:-$(existing USER_NAME)}"; [ -n "$USER_NAME" ] || read -rp "Your first name (JARVIS uses it): " USER_NAME
@@ -75,7 +80,8 @@ JARVIS_PLAN=$PLAN
 AUTO_CONFIRM_DEV_CHANNEL=$AUTO
 USER_NAME=$USER_NAME
 TASK_MAX_MINUTES=40
-JARVIS_PASSPHRASE_HASH=$PASS_HASH
+# Single quotes: the bcrypt hash contains \$ signs (safe for systemd and for shells that source this file).
+JARVIS_PASSPHRASE_HASH='$PASS_HASH'
 SESSION_SECRET=$SESSION_SECRET
 JARVIS_HUB_TOKEN=$HUB_TOKEN
 GITHUB_TOKEN=$GITHUB_TOKEN
