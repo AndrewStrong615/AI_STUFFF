@@ -15,6 +15,8 @@ import { Hub } from './hub.js';
 import { HubBrain } from './hubBrain.js';
 import { registerTools } from './brainTools.js';
 import { Supervisor } from './sessions/supervisor.js';
+import { WorkerSupervisor, type GitRunner, type PrOpener } from './sessions/workers.js';
+import { StaticGuard } from './core.js';
 import type { IntentMatch, ProjectRef, ResolveResult } from './router/types.js';
 
 export interface AppDeps {
@@ -29,6 +31,8 @@ export interface AppDeps {
   countTmux: () => Promise<number>;
   workers?: Workers;
   guard?: GuardPort;
+  git?: GitRunner;
+  prs?: PrOpener;
   bus?: Bus;
   logger?: boolean | object;
   now?: () => number;
@@ -42,6 +46,7 @@ export interface App {
   browsers: BrowserSockets;
   hub: Hub;
   supervisor: Supervisor;
+  workers: WorkerSupervisor;
   deps: AppDeps;
   hubClients: () => number;
   /** Extra upgrade handlers by path (the hub registers /hub in Phase 2). */
@@ -59,7 +64,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   const hub = new Hub({ token: deps.env.JARVIS_HUB_TOKEN, log: fastify.log });
   const core = new Core({
     db: deps.db, bus, brain: deps.brain ?? new HubBrain(hub), matchIntent: deps.matchIntent, resolveProject: deps.resolveProject,
-    workers: deps.workers, guard: deps.guard, now: deps.now,
+    workers: deps.workers, guard: deps.guard ?? new StaticGuard(deps.env.JARVIS_PLAN), now: deps.now,
   });
   const auth = new Auth({
     passphraseHash: deps.env.JARVIS_PASSPHRASE_HASH, sessionSecret: deps.env.SESSION_SECRET,
@@ -75,7 +80,13 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     autoConfirmDevChannel: deps.env.AUTO_CONFIRM_DEV_CHANNEL, alert,
     brainTemplateDir: deps.env.BRAIN_TEMPLATE_DIR || undefined, userName: deps.env.USER_NAME, log: fastify.log, now: deps.now,
   });
-  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, deps, hubClients: () => hub.count(), upgrades: new Map() };
+  const workers = new WorkerSupervisor({
+    sessions: deps.sessions, hub, core, supervisor, projectsDir: deps.env.PROJECTS_DIR,
+    git: deps.git ?? { clone: async () => { throw new Error('git is not configured'); } },
+    prs: deps.prs, taskMaxMinutes: deps.env.TASK_MAX_MINUTES, now: deps.now, log: fastify.log,
+  });
+  if (!deps.workers) core.workers = workers;
+  const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, deps, hubClients: () => hub.count(), upgrades: new Map() };
   registerTools(hub, core);
   app.upgrades.set('/hub', (req, socket, head) => hub.handleUpgrade(req, socket, head));
   hub.on('connected', (c) => {
@@ -132,8 +143,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
       .safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'invalid', issues: b.error.issues });
     try {
-      const project = core.projectsSvc.add(b.data);
-      bus.emit('state');
+      const project = await core.addProject(b.data);
       return { ok: true, project };
     } catch (err) {
       return reply.code(409).send({ error: (err as Error).message });
@@ -167,7 +177,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   });
 
   serveWeb(fastify, deps.env.WEB_DIST);
-  fastify.addHook('onClose', async () => { browsers.close(); hub.close(); supervisor.stop(); });
+  fastify.addHook('onClose', async () => { browsers.close(); hub.close(); supervisor.stop(); workers.stopTicking(); });
   return app;
 }
 

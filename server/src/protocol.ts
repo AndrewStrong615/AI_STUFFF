@@ -20,6 +20,8 @@ export interface ApprovalView {
 export interface UpdateView {
   id: number; session_id: string | null; task_id: string | null; kind: string; priority: string;
   text: string; created_at: string; speak: boolean;
+  /** The spoken sentence for this update (Section 8 templates). */
+  say?: string;
 }
 
 export type BrowserOut =

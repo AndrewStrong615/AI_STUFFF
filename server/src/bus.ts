@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 
 /** In-process event bus (Section 8). Events fan out to browser sockets and notifiers. */
 export interface BusEvents {
-  update: [UpdateRow];
+  update: [UpdateRow & { speak?: boolean; say?: string }];
   assistant_text: [{ text: string; speak: boolean; handled_by: 'router' | 'brain'; pending?: boolean }];
   usage: [{ five_hour_pct: number | null; seven_day_pct: number | null; mode: string }];
   state: [];

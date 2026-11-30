@@ -3,6 +3,7 @@ import WebSocket from 'ws';
 import { loadEnv, type Env } from '../server/src/env.js';
 import { openDb } from '../server/src/db/db.js';
 import { buildApp, type AppDeps, type App } from '../server/src/app.js';
+import { QueueOnlyWorkers } from '../server/src/core.js';
 import { FakeSessionAdapter } from '../server/src/adapters/fakes/sessionAdapter.js';
 import { FakeCloudAdapter } from '../server/src/adapters/fakes/cloudAdapter.js';
 import { FakeBrain } from '../server/src/adapters/fakes/fakeBrain.js';
@@ -42,11 +43,13 @@ export function stubResolve(q: string, projects: ProjectRef[]): ResolveResult {
   return { status: 'not_found' };
 }
 
-export async function makeTestApp(over: Partial<AppDeps> & { hubBrain?: boolean } = {}, envOver: Record<string, string> = {}) {
+export async function makeTestApp(over: Partial<AppDeps> & { hubBrain?: boolean; box?: boolean } = {}, envOver: Record<string, string> = {}) {
   const sessions = new FakeSessionAdapter();
   const cloud = new FakeCloudAdapter();
   const brain = over.hubBrain ? undefined : new FakeBrain();
+  const box = over.box;
   delete over.hubBrain;
+  delete over.box;
   const env = testEnv(envOver);
   const deps: AppDeps = {
     env, db: openDb(':memory:'), sessions, cloud, brain,
@@ -55,6 +58,7 @@ export async function makeTestApp(over: Partial<AppDeps> & { hubBrain?: boolean 
     ...over,
   };
   const app = await buildApp(deps);
+  if (!box && !over.workers) app.core.workers = new QueueOnlyWorkers(app.core.store);
   if (deps.brain instanceof FakeBrain) deps.brain.reply = (id, text) => app.core.brainReply(id, text);
   return { app, sessions, cloud, brain: brain!, db: deps.db, env };
 }

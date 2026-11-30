@@ -18,9 +18,17 @@ export interface Workers {
   verdict(sessionId: string, requestId: string, behavior: 'allow' | 'deny'): void;
 }
 
+export type TaskCheck = { allow: true } | { allow: false; status: 'guard_blocked'; reason: string; offerOvernight?: boolean };
+
 /** Usage Guard (Phase 6 implements this). */
 export interface GuardPort {
   mode(): string;
+  /** How many project sessions may work at once in the current mode. */
+  maxParallel(): number;
+  /** May a new project task start now? */
+  checkNewTask(o: { override?: boolean }): TaskCheck;
+  /** Model for a project session: Opus only when asked and in Normal mode (token saver 6). */
+  workerModel(useOpus?: boolean): string;
   usage(): UsageStatus;
   /** Router-only pauses the brain. Returns a refusal sentence, or null when the brain may run. */
   brainRefusal(): string | null;
@@ -59,8 +67,14 @@ export class QueueOnlyWorkers implements Workers {
   verdict(): void {}
 }
 
+export const PLAN_PARALLEL: Record<string, number> = { pro: 1, max5x: 2, max20x: 3 };
+
 export class StaticGuard implements GuardPort {
+  constructor(private readonly plan = 'pro') {}
   mode(): string { return 'normal'; }
+  maxParallel(): number { return PLAN_PARALLEL[this.plan] ?? 1; }
+  checkNewTask(): TaskCheck { return { allow: true }; }
+  workerModel(useOpus?: boolean): string { return useOpus ? 'opus' : 'sonnet'; }
   usage(): UsageStatus {
     return { five_hour_pct: null, seven_day_pct: null, resets: { five_hour: null, seven_day: null }, mode: 'normal' };
   }
