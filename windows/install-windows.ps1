@@ -68,8 +68,11 @@ if (-not $have) {
   $tar = Join-Path $Root $file
   Note "Downloading Ubuntu 24.04 (about 350 MB, free from Canonical)..."
   Invoke-WebRequest -UseBasicParsing "$base/$file" -OutFile $tar
-  $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS").Content
-  $want = ($sums -split "`n" | Where-Object { $_ -match [regex]::Escape($file) + '$' } | Select-Object -First 1) -replace '\s.*$', ''
+  # Saved to a file: the server sends no content type, so .Content would be bytes in PowerShell 5.1.
+  $sumsFile = Join-Path $Root 'SHA256SUMS'
+  Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile $sumsFile
+  $want = (Get-Content $sumsFile | Where-Object { $_ -match ('[ *]' + [regex]::Escape($file) + '\s*$') } | Select-Object -First 1) -replace '\s.*$', ''
+  Remove-Item $sumsFile
   $got = (Get-FileHash -Algorithm SHA256 $tar).Hash.ToLower()
   if (-not $want -or $got -ne $want.ToLower()) { Remove-Item $tar; Die 'the Ubuntu download failed its checksum' }
   Wsl --import $Distro (Join-Path $Root 'distro') $tar --version $WslVersion
