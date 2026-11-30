@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ~/Library/LaunchAgents/com.jarvis.awake.plist: keeps the Mac from going to sleep on its own while
+     you're logged in, so JARVIS stays reachable. The screen can still turn off. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jarvis.awake</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/caffeinate</string><string>-i</string><string>-m</string><string>-s</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>@LOGS@/awake.log</string>
+</dict>
+</plist>

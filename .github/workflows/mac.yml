@@ -1,0 +1,128 @@
+# Builds the JARVIS Mac app and tests a real install on a GitHub Mac runner (free for public repos).
+# Pushing a tag like v2.0.0 also publishes JARVIS.dmg and JARVIS-mac.zip as a GitHub release.
+# Uses no Claude usage: Claude Code is installed but never signed in, and no prompt is sent.
+name: Mac app
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Unit and integration tests on macOS
+        run: |
+          brew list node@22 >/dev/null 2>&1 || brew install node@22
+          export PATH="$(brew --prefix)/opt/node@22/bin:$PATH"
+          node -v
+          npm ci --no-audit --no-fund
+          npx vitest run
+
+      - name: Scripts parse with the Mac's own bash 3.2
+        run: |
+          /bin/bash --version | head -1
+          for f in mac/*.sh mac/app/JARVIS "mac/Set up JARVIS.command" bin/check-zero-cost.sh; do /bin/bash -n "$f"; done
+          ZERO_COST_PLATFORM=Darwin /bin/bash bin/check-zero-cost.sh
+
+      - name: Build JARVIS.app, zip and dmg
+        run: |
+          export PATH="$(brew --prefix)/opt/node@22/bin:$PATH"
+          bash mac/build-app.sh dist-mac
+          codesign --verify --deep --strict dist-mac/JARVIS.app && echo "signature ok (ad-hoc)"
+          plutil -lint dist-mac/JARVIS.app/Contents/Info.plist
+          hdiutil verify dist-mac/JARVIS.dmg
+
+      - name: First launch installs JARVIS (non-interactive)
+        env:
+          JARVIS_NONINTERACTIVE: '1'
+          JARVIS_NO_OPEN: '1'
+          JARVIS_PASSPHRASE: ci-passphrase-123
+          GITHUB_TOKEN: ghp_not_a_real_token
+          JARVIS_PLAN: max5x
+          AUTO_CONFIRM_DEV_CHANNEL: 'true'
+          USER_NAME: ci
+          NTFY_URL: http://127.0.0.1:9
+        run: |
+          # Open the app the way a download would be: from a copy with the quarantine flag set.
+          ditto dist-mac/JARVIS.app "$RUNNER_TEMP/JARVIS.app"
+          xattr -w com.apple.quarantine "0081;00000000;Safari;" "$RUNNER_TEMP/JARVIS.app" || true
+          "$RUNNER_TEMP/JARVIS.app/Contents/MacOS/JARVIS"
+
+      - name: JARVIS is running as a launchd agent and works
+        run: |
+          set -x
+          launchctl print "gui/$(id -u)/com.jarvis.server" | grep -E 'state|pid'
+          launchctl print "gui/$(id -u)/com.jarvis.awake" | grep -E 'state|pid'
+          pgrep -fl caffeinate
+          curl -fsS http://127.0.0.1:8080/healthz; echo
+          code=$(curl -s -o /dev/null -w '%{http_code}' -c jar -H 'content-type: application/json' \
+            -d '{"passphrase":"ci-passphrase-123"}' http://127.0.0.1:8080/api/login)
+          [ "$code" = 200 ]
+          curl -fsS -b jar http://127.0.0.1:8080/api/state | head -c 400; echo
+          curl -fsS http://127.0.0.1:8080/ | grep -qi '<div id="root"'
+          stat -f '%Lp' ~/.jarvis/jarvis.env | grep -qx 600
+          claude mcp get jarvis || claude mcp list
+          jq -e '.statusLine.command | test("statusline.js")' ~/.claude/settings.json
+          ~/.jarvis/app/bin/check-zero-cost.sh
+
+      - name: Brain session starts in tmux and survives a server restart
+        run: |
+          export PATH="$(brew --prefix)/bin:$PATH"
+          for i in $(seq 1 60); do tmux has-session -t jarvis-brain 2>/dev/null && break; sleep 1; done
+          tmux ls
+          tmux capture-pane -p -t jarvis-brain | tail -15 || true
+          launchctl kickstart -k "gui/$(id -u)/com.jarvis.server"
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break; sleep 0.5; done
+          curl -fsS http://127.0.0.1:8080/healthz; echo
+          tmux has-session -t jarvis-brain && echo "brain kept running across the restart"
+
+      - name: Second launch just opens JARVIS
+        env: { JARVIS_NO_OPEN: '1' }
+        run: '"$RUNNER_TEMP/JARVIS.app/Contents/MacOS/JARVIS" && curl -fsS http://127.0.0.1:8080/healthz'
+
+      - name: Uninstall removes it
+        run: |
+          bash ~/.jarvis/app/mac/uninstall-mac.sh
+          if launchctl print "gui/$(id -u)/com.jarvis.server" >/dev/null 2>&1; then echo "agent still loaded"; exit 1; fi
+          [ ! -e ~/.jarvis ]
+          sleep 2
+          if curl -fsS http://127.0.0.1:8080/healthz; then echo "server still answering"; exit 1; fi
+
+      - name: Logs
+        if: failure()
+        run: |
+          tail -100 ~/Library/Logs/JARVIS/server.log || true
+          cat ~/Library/Logs/JARVIS/awake.log || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-mac
+          path: |
+            dist-mac/JARVIS.dmg
+            dist-mac/JARVIS-mac.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: mac
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: JARVIS-mac, path: out }
+      - name: Publish the release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/JARVIS.dmg out/JARVIS-mac.zip \
+            --title "JARVIS for Mac $GITHUB_REF_NAME" --notes-file mac/RELEASE_NOTES.md

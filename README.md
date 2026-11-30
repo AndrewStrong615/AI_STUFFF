@@ -4,6 +4,22 @@ A voice and text assistant that runs on one always-on Linux box, drives real Cla
 and costs $0 on top of that plan. The full design is in [SPEC.md](SPEC.md). This README covers installing it, adding
 projects, changing the Usage Guard, and attaching a laptop.
 
+## Run it on your Mac (the easy way)
+
+Download **JARVIS.dmg** from the [latest release](https://github.com/AndrewStrong615/AI_STUFFF/releases/latest),
+drag JARVIS to Applications and open it. macOS says it can't verify the app (it isn't signed with a paid Apple
+account): click Done, then System Settings → Privacy & Security → **Open Anyway**. A Terminal window sets everything
+up (Homebrew, Node 22, tmux, Claude Code, the JARVIS service) and asks the few questions it needs. After that, opening
+the app just opens JARVIS in your browser. Full notes: [mac/RELEASE_NOTES.md](mac/RELEASE_NOTES.md).
+
+How the Mac install differs from the Linux box: it runs as you instead of a `jarvis` user, uses launchd agents
+(`~/Library/LaunchAgents/com.jarvis.server.plist`, plus `com.jarvis.awake.plist` running `caffeinate`) instead of
+systemd, keeps secrets in `~/.jarvis/jarvis.env` (chmod 600), projects and the brain in `~/JARVIS`, logs in
+`~/Library/Logs/JARVIS`, and gives git its own credential file per clone so your global git settings are untouched.
+**JARVIS only works while the Mac is on, awake and logged in.** Remove it with `bash ~/.jarvis/app/mac/uninstall-mac.sh`.
+
+The live smoke test on a Mac: `cd ~/.jarvis/app && JARVIS_PASSPHRASE='…' npm run smoke -- https://github.com/<you>/jarvis-sandbox`.
+
 ## What's in the repo
 
 | Folder | What it is |

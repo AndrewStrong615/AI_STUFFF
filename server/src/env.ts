@@ -3,7 +3,7 @@ import { z } from 'zod';
 /** Section 10.5: Claude Code would bill pay-as-you-go if this is set. */
 export const API_KEY_ERROR =
   'ANTHROPIC_API_KEY is set. Claude Code would then use pay-as-you-go API billing instead of your plan. ' +
-  'Remove ANTHROPIC_API_KEY everywhere (shell profiles, /etc/jarvis.env, systemd) and start JARVIS again.';
+  'Remove ANTHROPIC_API_KEY everywhere (shell profiles, /etc/jarvis.env or ~/.jarvis/jarvis.env, systemd or launchd) and start JARVIS again.';
 
 export class ZeroCostError extends Error {
   constructor() {
@@ -35,6 +35,8 @@ const EnvSchema = z.object({
   BRAIN_TEMPLATE_DIR: z.string().default(''),
   BACKUP_DIR: z.string().default(''),
   LOG_LEVEL: z.string().default('info'),
+  /** Mac install: JARVIS's own git credential file, set per clone. Empty on the Linux box. */
+  GIT_CREDENTIAL_FILE: z.string().default(''),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ~/Library/LaunchAgents/com.jarvis.server.plist: the Mac's version of jarvis.service.
+     A user agent, so it runs as you, in your login session, where Claude Code's Keychain sign-in works. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jarvis.server</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>@APP@/mac/run-server.sh</string></array>
+  <key>WorkingDirectory</key><string>@APP@</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>HOME</key><string>@HOME@</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <!-- Like KillMode=process: a restart only replaces Node. The tmux sessions (brain, jw-*) keep
+       running and the supervisor adopts them. -->
+  <key>AbandonProcessGroup</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>@LOGS@/server.log</string>
+  <key>StandardErrorPath</key><string>@LOGS@/server.log</string>
+</dict>
+</plist>

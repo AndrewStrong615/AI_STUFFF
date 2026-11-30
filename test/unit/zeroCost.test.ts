@@ -32,6 +32,9 @@ function check(o: { files?: string[]; units?: string[]; env?: Record<string, str
       HOME: dir,
       ZERO_COST_FILES: (o.files ?? []).join(':'),
       ZERO_COST_UNITS: (o.units ?? []).join(':'),
+      ZERO_COST_PLATFORM: 'Linux',
+      ZERO_COST_PLISTS: '',
+      ZERO_COST_LAUNCHCTL: '0',
       ZERO_COST_CPUINFO: join(FIX, o.cpu ?? 'cpuinfo-2'),
       ZERO_COST_MEMINFO: join(FIX, o.mem ?? 'meminfo-12g'),
       ...o.env,
@@ -153,5 +156,50 @@ describe('check-zero-cost.sh', () => {
   it('skips files that do not exist', () => {
     const r = check({ files: [join(dir, 'nope'), '/definitely/not/here'], units: [join(dir, 'none.service')] });
     expect(r.code).toBe(0);
+  });
+
+  describe('on a Mac (Darwin)', () => {
+    const plist = (env: string) =>
+      `<?xml version="1.0"?>\n<plist version="1.0"><dict><key>Label</key><string>com.jarvis.server</string>` +
+      `<key>EnvironmentVariables</key><dict>${env}</dict></dict></plist>\n`;
+
+    it('skips the box-size check and the Oracle line, and passes when clean', () => {
+      const env = file('.jarvis/jarvis.env', 'PORT=8080\nGITHUB_TOKEN=ghp_x\n');
+      const p = file('LaunchAgents/com.jarvis.server.plist', plist('<key>PATH</key><string>/usr/bin</string>'));
+      const r = check({ files: [env], env: { ZERO_COST_PLATFORM: 'Darwin', ZERO_COST_PLISTS: p, ZERO_COST_CPUINFO: '/nope' } });
+      expect(r.code).toBe(0);
+      expect(r.out).not.toMatch(/FAIL|WARN/);
+      expect(r.out).toContain('Running on your own Mac');
+      expect(r.out).not.toContain('Always Free');
+      expect(r.out).toContain('Extra usage is off');
+    });
+
+    it('fails when a launchd plist sets ANTHROPIC_API_KEY, without printing it', () => {
+      const p = file('LaunchAgents/com.jarvis.server.plist', plist(`<key>ANTHROPIC_API_KEY</key><string>${SECRET}</string>`));
+      const r = check({ env: { ZERO_COST_PLATFORM: 'Darwin', ZERO_COST_PLISTS: p } });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`FAIL  ANTHROPIC_API_KEY is set in ${p}`);
+      expect(r.out).not.toContain(SECRET);
+    });
+
+    it('warns for another paid key in a plist', () => {
+      const p = file('LaunchAgents/com.jarvis.awake.plist', plist('<key>OPENAI_API_KEY</key><string>sk-x</string>'));
+      const r = check({ env: { ZERO_COST_PLATFORM: 'Darwin', ZERO_COST_PLISTS: p } });
+      expect(r.code).toBe(0);
+      expect(r.out).toMatch(/WARN\s+OPENAI_API_KEY is set in .*com\.jarvis\.awake\.plist/);
+    });
+
+    it('finds the key in the Mac env file and in ~/.zprofile by default', () => {
+      file('.jarvis/jarvis.env', `ANTHROPIC_API_KEY='${SECRET}'\n`);
+      file('.zprofile', `export ANTHROPIC_API_KEY=${SECRET}\n`);
+      const r = spawnSync('bash', [SCRIPT], {
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', HOME: dir, ZERO_COST_PLATFORM: 'Darwin', ZERO_COST_PLISTS: '', ZERO_COST_LAUNCHCTL: '0' },
+      });
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain(`${dir}/.jarvis/jarvis.env`);
+      expect(r.stdout).toContain(`${dir}/.zprofile`);
+      expect(r.stdout).not.toContain(SECRET);
+    });
   });
 });
