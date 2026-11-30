@@ -295,6 +295,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 
   // /ws upgrade with cookie auth; other paths (e.g. /hub) are registered in app.upgrades.
   fastify.server.on('upgrade', (req, socket, head) => {
+    // A refused client can reset the raw socket (macOS does); without a listener that error would crash the server.
+    socket.on('error', () => undefined);
     const path = (req.url ?? '').split('?')[0] ?? '';
     if (path === '/ws') {
       if (!auth.checkUpgrade(fastify, req)) {
