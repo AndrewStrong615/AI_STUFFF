@@ -18,3 +18,12 @@ Checks the spec marks VERIFY, with what was found. Re-check on the box after eve
 | MCP SDK API (`Server`, `setNotificationHandler` with a Zod `method` literal, `InMemoryTransport.createLinkedPair`) | `@modelcontextprotocol/sdk` 1.32.2 types, zod 4.6.7 | `setNotificationHandler(schema, handler)` routes by the schema's `method` literal; SDK accepts zod `^3.25 \|\| ^4`. Tool JSON Schemas generated with `z.toJSONSchema`. |
 | ntfy non-ASCII `Title` (RFC 2047) | docs.ntfy.sh/publish, "Message title" (read 2026-11-30) | "ntfy supports UTF-8 in HTTP headers, but not every library or programming language does … you may also encode any header (including the title) as RFC 2047, e.g. `=?UTF-8?B?8J+HqfCfh6o=?=` (base64), or `=?UTF-8?Q?=C3=84pfel?=`". Node's fetch would send `·` as a Latin-1 byte, so `server/src/notify/ntfy.ts` B-encodes any non-ASCII header value. Confirm the title renders on the phone in the Phase 7 smoke test. |
 | ntfy `Priority` / `Click` headers | docs.ntfy.sh/publish | `X-Priority` alias `Priority`; `high` = 4 (`urgent`/`max` = 5). `X-Click` alias `Click` takes a URL. Bodies over 4,096 bytes become attachments, so the 300-char cap keeps pushes as plain messages. |
+
+## Usage Guard: R20 vs the weekly reserve (Phase 6)
+
+SPEC.md R20 says "fake a reading of 80% weekly → Essentials", but Section 10.2 puts Router-only at the weekly
+reserve line, which is 75% with the default `guard.weeklyReservePct` of 25. With the defaults, 80% weekly is
+therefore Router-only, not Essentials. Decision (2026-11-30): keep the 25% default, because protecting andrew's own
+usage is the spec's priority. The R20 test in `test/unit/guard.test.ts` runs with `weeklyReservePct: 15` (line at
+85%) so both rules are checked. The reserve is a setting: change it with `PUT /api/settings`
+`{"guard.weeklyReservePct": <n>}`; the Router-only weekly line is always `100 - n`.
