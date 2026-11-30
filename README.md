@@ -20,6 +20,16 @@ systemd, keeps secrets in `~/.jarvis/jarvis.env` (chmod 600), projects and the b
 
 The live smoke test on a Mac: `cd ~/.jarvis/app && JARVIS_PASSPHRASE='…' npm run smoke -- https://github.com/<you>/jarvis-sandbox`.
 
+## Run it on Windows
+
+Download **JARVIS-windows.zip** from the same release, extract it, and double-click **Set up JARVIS** (SmartScreen:
+More info → Run anyway). It turns on WSL if needed (one restart), creates a private Ubuntu named `JARVIS` from Canonical's
+official WSL image, runs the Linux setup inside it as a `jarvis` user (`windows/install-wsl.sh`: Node 22, tmux, Claude
+Code, `~/.jarvis`, `~/JARVIS`), registers a `JARVIS` scheduled task that runs at logon, keeps the PC awake while it runs
+(`SetThreadExecutionState`) and restarts the server if it exits, and adds JARVIS shortcuts to the Start menu and desktop.
+Windows reaches it at `http://localhost:8080` through WSL's localhost forwarding. **JARVIS only works while the PC is on
+and you're logged in.**
+
 ## What's in the repo
 
 | Folder | What it is |

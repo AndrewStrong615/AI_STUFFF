@@ -1,8 +1,9 @@
-# Builds the JARVIS Mac app and tests a real install on a GitHub Mac runner (free for public repos).
+# Builds the JARVIS Mac app and Windows setup, and tests real installs on GitHub's Mac and Windows runners
+# (free for public repos).
 # Every green push to main publishes JARVIS.dmg and JARVIS-mac.zip as the GitHub release v<package.json version>
 # (created the first time, its files replaced after that). A pushed v* tag does the same for that tag.
 # Uses no Claude usage: Claude Code is installed but never signed in, and no prompt is sent.
-name: Mac app
+name: Desktop apps
 on:
   push:
     branches: [main]
@@ -112,9 +113,86 @@ jobs:
             dist-mac/JARVIS.dmg
             dist-mac/JARVIS-mac.zip
 
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: PowerShell scripts parse (Windows PowerShell 5.1 and pwsh)
+        shell: powershell
+        run: |
+          foreach ($f in Get-ChildItem windows\*.ps1) {
+            $errs = $null; [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs) | Out-Null
+            if ($errs) { $errs; throw "parse errors in $($f.Name)" }
+            if ((Get-Content -Raw $f.FullName) -match '[^\x00-\x7F]') { throw "$($f.Name) must be ASCII for PowerShell 5.1" }
+          }
+          "ok"
+
+      - name: Build JARVIS-windows.zip
+        shell: bash
+        run: bash windows/build-windows.sh dist-win
+
+      - name: WSL on this runner
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          wsl.exe --status; "status exit $LASTEXITCODE"
+          wsl.exe --version; "version exit $LASTEXITCODE"
+          wsl.exe -l -v; "list exit $LASTEXITCODE"
+
+      - name: Setup installs JARVIS (non-interactive, WSL 1 because runners have no virtualization)
+        shell: powershell
+        env:
+          JARVIS_PASSPHRASE: ci-passphrase-123
+          GITHUB_TOKEN: ghp_not_a_real_token
+          JARVIS_PLAN: max5x
+          AUTO_CONFIRM_DEV_CHANNEL: 'true'
+          USER_NAME: ci
+          NTFY_URL: http://127.0.0.1:9
+        run: |
+          Expand-Archive dist-win\JARVIS-windows.zip -DestinationPath $env:RUNNER_TEMP\jw
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\jw\JARVIS Setup\payload\windows\install-windows.ps1" -NonInteractive -WslVersion 1 -NoOpen
+          if ($LASTEXITCODE -ne 0) { throw "setup exited $LASTEXITCODE" }
+
+      - name: JARVIS runs as the background task and works
+        shell: powershell
+        run: |
+          (Get-ScheduledTask -TaskName JARVIS).State
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/healthz).Content
+          $s = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+          $r = Invoke-WebRequest -UseBasicParsing -WebSession $s -Method Post -ContentType 'application/json' -Body '{"passphrase":"ci-passphrase-123"}' http://127.0.0.1:8080/api/login
+          if ($r.StatusCode -ne 200) { throw "login $($r.StatusCode)" }
+          (Invoke-WebRequest -UseBasicParsing -WebSession $s http://127.0.0.1:8080/api/state).Content.Substring(0, 200)
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'JARVIS.lnk'))) { throw 'no Start menu shortcut' }
+          $env:WSL_UTF8 = '1'
+          wsl.exe -d JARVIS -u jarvis -- bash -c 'stat -c %a ~/.jarvis/jarvis.env; ~/.jarvis/app/bin/check-zero-cost.sh; tmux ls || true'
+
+      - name: Uninstall removes it
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\JARVIS\bin\uninstall-windows.ps1" -Yes
+          if (Get-ScheduledTask -TaskName JARVIS -ErrorAction SilentlyContinue) { throw 'task still there' }
+          $env:WSL_UTF8 = '1'
+          if ((wsl.exe -l -q) -match 'JARVIS') { throw 'distro still there' }
+
+      - name: Logs
+        if: failure()
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          wsl.exe -d JARVIS -u jarvis -- bash -c 'tail -60 ~/.jarvis/logs/server.log'
+          Get-ScheduledTask -TaskName JARVIS -ErrorAction SilentlyContinue | Get-ScheduledTaskInfo
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-windows
+          path: dist-win/JARVIS-windows.zip
+
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: mac
+    needs: [mac, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -122,14 +200,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: JARVIS-mac, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: JARVIS-windows, path: out }
       - name: Publish the release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then TAG="$GITHUB_REF_NAME"; else TAG="v$(jq -r .version package.json)"; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/JARVIS.dmg out/JARVIS-mac.zip --clobber
+            gh release upload "$TAG" out/JARVIS.dmg out/JARVIS-mac.zip out/JARVIS-windows.zip --clobber
             gh release edit "$TAG" --notes-file mac/RELEASE_NOTES.md
           else
-            gh release create "$TAG" out/JARVIS.dmg out/JARVIS-mac.zip --target "$GITHUB_SHA" \
+            gh release create "$TAG" out/JARVIS.dmg out/JARVIS-mac.zip out/JARVIS-windows.zip --target "$GITHUB_SHA" \
               --title "JARVIS for Mac $TAG" --notes-file mac/RELEASE_NOTES.md --latest
           fi
