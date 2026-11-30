@@ -71,10 +71,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     secureCookie: deps.env.JARVIS_PUBLIC_URL.startsWith('https://'), now: deps.now,
   });
   const browsers = new BrowserSockets(core, deps.now);
-  const alert = (sessionId: string, text: string) => {
-    const u = core.store.addUpdate({ session_id: sessionId, task_id: null, kind: 'blocked', priority: 'high', text });
-    bus.emit('update', u);
-  };
+  // Supervisor alerts: a high-priority "blocked" update that is spoken and pushed like any other.
+  let alertSink: (sessionId: string, text: string) => void = () => {};
+  const alert = (sessionId: string, text: string) => alertSink(sessionId, text);
   const supervisor = new Supervisor({
     sessions: deps.sessions, hub, core, brainDir: deps.env.BRAIN_DIR,
     autoConfirmDevChannel: deps.env.AUTO_CONFIRM_DEV_CHANNEL, alert,
@@ -86,6 +85,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     prs: deps.prs, taskMaxMinutes: deps.env.TASK_MAX_MINUTES, now: deps.now, log: fastify.log,
   });
   if (!deps.workers) core.workers = workers;
+  alertSink = (sid, text) => workers.emitUpdate(sid, null, 'blocked', text, { say: text });
+  hub.on('permission_request', (p) => workers.onPermission(p));
   const app: App = { fastify, bus, core, auth, browsers, hub, supervisor, workers, deps, hubClients: () => hub.count(), upgrades: new Map() };
   registerTools(hub, core);
   app.upgrades.set('/hub', (req, socket, head) => hub.handleUpgrade(req, socket, head));

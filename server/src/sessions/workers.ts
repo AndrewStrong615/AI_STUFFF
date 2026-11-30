@@ -86,7 +86,7 @@ export class WorkerSupervisor implements Workers {
     if (!l) { l = { retries: 0, lastActive: this.now() }; this.live.set(sid, l); }
     return l;
   }
-  private projectName(sid: string): string {
+  projectName(sid: string): string {
     const s = this.core.store.getSession(sid);
     const p = s?.project_slug ? this.core.projectsSvc.get(s.project_slug) : undefined;
     return p?.name ?? s?.label ?? sid;
@@ -312,8 +312,9 @@ export class WorkerSupervisor implements Workers {
         this.core.store.updateTask(t.id, { status: 'done', summary: r.text, branch: r.branch ?? null, pr_url: prUrl, finished_at: isoNow(this.now()) });
       }
     }
+    const waiting = this.core.pendingApprovals().some((a) => a.session_id === sid);
     if (r.kind === 'done' || (!t && r.kind !== 'question')) this.core.store.setSessionStatus(sid, 'idle');
-    else this.core.store.setSessionStatus(sid, 'busy');
+    else this.core.store.setSessionStatus(sid, waiting ? 'waiting_approval' : 'busy');
     this.emitUpdate(sid, t?.id ?? null, r.kind, r.text, { prOpened });
     if (r.kind === 'done') {
       l.retries = 0;
@@ -321,6 +322,17 @@ export class WorkerSupervisor implements Workers {
       this.expireKeepGoing(sid);
       await this.dispatchNext();
     }
+  }
+
+  /** R12: a blocked action becomes an urgent approval update; the verdict goes back exactly once. */
+  onPermission(p: { sessionId: string; request_id: string; tool_name: string; description: string; input_preview?: string }): void {
+    const fresh = this.core.store.addApproval({
+      request_id: p.request_id, session_id: p.sessionId, tool_name: p.tool_name, description: p.description, input_preview: p.input_preview ?? null,
+    });
+    if (!fresh) return;
+    if (p.sessionId !== 'brain') this.core.store.setSessionStatus(p.sessionId, 'waiting_approval');
+    const t = this.current(p.sessionId);
+    this.emitUpdate(p.sessionId, t?.id ?? null, 'approval', p.description);
   }
 
   private expireKeepGoing(sid: string): void {
@@ -331,7 +343,9 @@ export class WorkerSupervisor implements Workers {
     const priority = isKind(kind) ? PRIORITY[kind] : 'normal';
     const u = this.core.store.addUpdate({ session_id: sid, task_id: taskId, kind, priority, text });
     const project = sid ? this.projectName(sid) : 'JARVIS';
-    this.core.bus.emit('update', { ...u, speak: isKind(kind) ? SPOKEN[kind] : false, say: o.say ?? spokenText(kind, project, text, o) });
+    // mute_updates silences everything except approval and question (Section 8).
+    const muted = this.core.mutedUntil() > this.now() && kind !== 'approval' && kind !== 'question';
+    this.core.bus.emit('update', { ...u, speak: !muted && (isKind(kind) ? SPOKEN[kind] : false), say: o.say ?? spokenText(kind, project, text, o) });
     this.core.bus.emit('state');
   }
 
